@@ -1,3 +1,4 @@
+import { AttendanceState } from '../domain/attendance/types.js';
 import type { AttendanceConfig } from '../domain/attendance/types.js';
 import { transitionAttendance } from '../flows/cia/attendance-machine.js';
 import type { SessionRepository } from '../repositories/session-repository.js';
@@ -13,7 +14,10 @@ export class AttendanceService {
     private readonly config: AttendanceConfig,
     private readonly repository: SessionRepository,
     private readonly sender: TextSender,
-    private readonly limits: Pick<import('../config/env.js').AppConfig, 'shortLimitMessage'> = { shortLimitMessage: 'Recebemos várias mensagens em pouco tempo. Aguarde um pouco e tente novamente.' },
+    private readonly limits: Pick<import('../config/env.js').AppConfig, 'shortLimitMessage'> = {
+      shortLimitMessage:
+        'Recebemos várias mensagens em pouco tempo. Aguarde um pouco e tente novamente.',
+    },
     private readonly logger?: FastifyBaseLogger,
   ) {}
 
@@ -24,42 +28,64 @@ export class AttendanceService {
         return;
       }
 
-      const transition = transitionAttendance(
-        this.repository.get(message.from),
-        message.content,
-        this.config,
-      );
+      const currentSession = this.repository.get(message.from);
+      const transition = transitionAttendance(currentSession, message.content, this.config);
+      let blockedByLimit = false;
       for (const outbound of combineOutboundMessages(transition.messages)) {
         const limit = await this.repository.reserveOutbound(message.from);
-        if (limit === 'monthly') break;
-        if (limit === 'short') await this.sender.send(message.from, { type: 'text', body: this.limits.shortLimitMessage });
-        if (limit === 'short' || limit === 'short-silent') break;
+        if (limit === 'monthly') {
+          blockedByLimit = true;
+          break;
+        }
+        if (limit === 'short') {
+          blockedByLimit = true;
+          await this.sender.send(message.from, {
+            type: 'text',
+            body: this.limits.shortLimitMessage,
+          });
+          break;
+        }
+        if (limit === 'short-silent') {
+          blockedByLimit = true;
+          break;
+        }
         await this.sender.send(message.from, outbound);
       }
       await this.repository.commit(
         message.from,
-        transition.state,
+        blockedByLimit ? (currentSession?.state ?? AttendanceState.MENU) : transition.state,
         message.id,
-        Date.now(),
-        transition.invalidAttempts,
+        blockedByLimit ? (currentSession?.updatedAt ?? Date.now()) : Date.now(),
+        blockedByLimit ? (currentSession?.invalidAttempts ?? 0) : transition.invalidAttempts,
       );
-      this.logProcessed(message, 'processada');
+      this.logProcessed(message, blockedByLimit ? 'limitada' : 'processada');
     });
   }
 
   private logProcessed(message: InboundMessage, result: string): void {
-    this.logger?.info({
-      result,
-      contentType: message.content.type,
-      sessionState: this.repository.get(message.from)?.state ?? 'MENU',
-      ...this.repository.getOperationalStats(),
-    }, 'Mensagem recebida processada');
+    this.logger?.info(
+      {
+        result,
+        contentType: message.content.type,
+        sessionState: this.repository.get(message.from)?.state ?? 'MENU',
+        ...this.repository.getOperationalStats(),
+      },
+      'Mensagem recebida processada',
+    );
   }
 
   processHumanReply(echo: HumanReplyEcho): Promise<void> {
     return this.queue.run(async () => {
       if (this.repository.hasProcessed(echo.id)) return;
-      await this.repository.commit(echo.to, 'HUMAN', echo.id);
+      await this.repository.commit(echo.to, AttendanceState.HUMAN, echo.id);
+      this.logger?.info(
+        {
+          result: 'humano_echo',
+          sessionState: AttendanceState.HUMAN,
+          ...this.repository.getOperationalStats(),
+        },
+        'Mensagem manual detectada; atendimento humano ativado',
+      );
     });
   }
 

@@ -11,7 +11,16 @@ export async function buildApp(config: AppConfig): Promise<FastifyInstance> {
   const repository = new SessionRepository(config);
   await repository.initialize();
   const app = Fastify({ logger: { level: config.logLevel } });
-  app.log.info({ ...repository.getOperationalStats(), monthlyLimit: config.monthlyMessageLimit, shortLimitPerContact: config.shortMessageLimit, shortWindowSeconds: config.shortWindowMs / 1000, stateFile: config.stateFile }, 'Aplicação inicializada');
+  app.log.info(
+    {
+      ...repository.getOperationalStats(),
+      monthlyLimit: config.monthlyMessageLimit,
+      shortLimitPerContact: config.shortMessageLimit,
+      shortWindowSeconds: config.shortWindowMs / 1000,
+      stateFile: config.stateFile,
+    },
+    'Aplicação inicializada',
+  );
 
   const attendance = new AttendanceService(
     config.attendance,

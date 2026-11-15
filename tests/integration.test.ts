@@ -11,7 +11,7 @@ import { transitionAttendance as runTransition } from '../src/flows/cia/attendan
 import type { AttendanceConfig, Session } from '../src/domain/attendance/types.js';
 import { SessionRepository } from '../src/repositories/session-repository.js';
 import { AttendanceService } from '../src/services/attendance-service.js';
-import { extractMessages } from '../src/services/webhook-parser.js';
+import { extractHumanReplyEchoes, extractMessages } from '../src/services/webhook-parser.js';
 import { buildApp } from '../src/app.js';
 import { combineOutboundMessages } from '../src/utils/outbound-message.js';
 
@@ -515,4 +515,113 @@ test('rotas validam handshake, preservam 400 e retornam 503 sem vazar detalhes',
   assert.equal((await app.inject({ method: 'POST', url: '/webhook', payload })).statusCode, 200);
   assert.equal((await app.inject({ method: 'POST', url: '/webhook', payload })).statusCode, 200);
   assert.equal(calls, 2);
+});
+
+test('echoes manuais de WhatsApp Business / Coexistência pausam o bot em atendimento humano', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-echoes-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({ ...environment, STATE_FILE: path.join(dir, 'sessions.json') });
+  const repository = new SessionRepository(config);
+  await repository.initialize();
+
+  const echoPayload = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'smb_message_echoes',
+            value: {
+              metadata: { phone_number_id: '123' },
+              message_echoes: [
+                {
+                  from: '123',
+                  to: '+5511999998888',
+                  id: 'manual-msg-1',
+                  type: 'text',
+                  text: { body: 'Olá, sou o atendente humano' },
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  const echoes = extractHumanReplyEchoes(echoPayload, '123');
+  assert.equal(echoes.length, 1);
+  assert.deepEqual(echoes[0], { to: '5511999998888', id: 'manual-msg-1' });
+
+  const sentMessages: string[] = [];
+  const service = new AttendanceService(config.attendance, repository, {
+    async send(_to, message) {
+      if (message.type === 'text') sentMessages.push(message.body);
+    },
+  });
+
+  await service.processHumanReply(echoes[0]!);
+  assert.equal(repository.get('5511999998888')?.state, State.HUMAN);
+
+  await service.process({
+    from: '5511999998888',
+    id: 'customer-msg-1',
+    content: { type: 'text', text: 'Oi, tudo bem?' },
+  });
+  assert.equal(sentMessages.length, 0);
+  assert.equal(repository.get('5511999998888')?.state, State.HUMAN);
+});
+
+test('timeout de limite de mensagens mantém o bot em silêncio durante todo o período configurado', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-limits-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({
+    ...environment,
+    STATE_FILE: path.join(dir, 'sessions.json'),
+    OUTBOUND_SHORT_LIMIT: '2',
+    OUTBOUND_SHORT_WINDOW_SECONDS: '60',
+  });
+  const repository = new SessionRepository(config);
+  await repository.initialize();
+
+  const sent: string[] = [];
+  const service = new AttendanceService(
+    config.attendance,
+    repository,
+    {
+      async send(_to, message) {
+        if (message.type === 'text' || message.type === 'list') sent.push(message.body);
+      },
+    },
+    config,
+  );
+
+  let currentTime = 100000;
+  context.mock.method(Date, 'now', () => currentTime);
+
+  // Msg 1 at currentTime
+  await service.process({ from: '5511', id: 'm1', content: { type: 'text', text: 'oi' } });
+  assert.equal(sent.length, 1);
+
+  // Msg 2 at currentTime + 10s
+  currentTime += 10000;
+  await service.process({ from: '5511', id: 'm2', content: { type: 'text', text: 'menu' } });
+  assert.equal(sent.length, 2);
+
+  // Msg 3 at currentTime + 10s (total +20s) -> limit reached! Should send shortLimitMessage
+  currentTime += 10000;
+  await service.process({ from: '5511', id: 'm3', content: { type: 'text', text: '1' } });
+  assert.equal(sent.length, 3);
+  assert.equal(sent[2], config.shortLimitMessage);
+
+  // Msg 4 at currentTime + 45s (total +65s from m1, but only 45s after notice at +20s!)
+  // In the old code, m1 aged past 60s, so stamps dropped to 1 (< 2), and bot answered!
+  // In our fix, cooldown lasts until +80s (20s + 60s), so bot stays completely silent!
+  currentTime += 45000;
+  await service.process({ from: '5511', id: 'm4', content: { type: 'text', text: 'alo' } });
+  assert.equal(sent.length, 3);
+
+  // Msg 5 at currentTime + 20s (total +85s, which is 65s after notice) -> cooldown expired!
+  currentTime += 20000;
+  await service.process({ from: '5511', id: 'm5', content: { type: 'text', text: 'menu' } });
+  assert.equal(sent.length, 4);
 });

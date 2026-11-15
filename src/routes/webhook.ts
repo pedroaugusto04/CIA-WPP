@@ -50,12 +50,19 @@ function payloadShape(value: unknown, depth = 0): unknown {
   if (typeof value === 'number') return '<number>';
   if (typeof value === 'boolean') return '<boolean>';
   if (Array.isArray(value)) {
-    return { type: 'array', length: value.length, sample: depth < 7 ? value.slice(0, 2).map((item) => payloadShape(item, depth + 1)) : '<truncated>' };
+    return {
+      type: 'array',
+      length: value.length,
+      sample:
+        depth < 7 ? value.slice(0, 2).map((item) => payloadShape(item, depth + 1)) : '<truncated>',
+    };
   }
   if (isRecord(value)) {
     if (depth >= 7) return '<truncated>';
     return Object.fromEntries(
-      Object.entries(value).slice(0, 40).map(([key, item]) => [key, payloadShape(item, depth + 1)]),
+      Object.entries(value)
+        .slice(0, 40)
+        .map(([key, item]) => [key, payloadShape(item, depth + 1)]),
     );
   }
   return `<${typeof value}>`;

@@ -58,6 +58,8 @@ function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMes
 }
 
 export function extractHumanReplyEchoes(body: unknown, phoneNumberId: string): HumanReplyEcho[] {
+  const growhubEcho = extractGrowhubEcho(body, phoneNumberId);
+  if (growhubEcho) return [growhubEcho];
   if (!isRecord(body) || !Array.isArray(body.entry)) return [];
   const echoes: HumanReplyEcho[] = [];
   for (const entry of body.entry as unknown[]) {
@@ -65,31 +67,84 @@ export function extractHumanReplyEchoes(body: unknown, phoneNumberId: string): H
     for (const change of entry.changes as unknown[]) {
       if (
         !isRecord(change) ||
-        change.field !== WhatsAppField.SMB_MESSAGE_ECHOES ||
+        (change.field !== WhatsAppField.SMB_MESSAGE_ECHOES &&
+          change.field !== WhatsAppField.MESSAGE_ECHOES &&
+          change.field !== 'message_echoes' &&
+          change.field !== 'smb_message_echoes') ||
         !isRecord(change.value)
       )
         continue;
       const value = change.value;
-      if (
-        !isRecord(value.metadata) ||
-        value.metadata.phone_number_id !== phoneNumberId ||
-        !Array.isArray(value.messages)
-      )
-        continue;
-      for (const message of value.messages as unknown[]) {
-        if (
-          isRecord(message) &&
-          typeof message.to === 'string' &&
-          DIGITS_ONLY_PATTERN.test(message.to) &&
-          typeof message.id === 'string' &&
-          message.id.length > 0
-        ) {
-          echoes.push({ to: message.to, id: message.id });
+      if (!isRecord(value.metadata) || value.metadata.phone_number_id !== phoneNumberId) continue;
+
+      const rawMessages = Array.isArray(value.message_echoes)
+        ? value.message_echoes
+        : Array.isArray(value.messages)
+          ? value.messages
+          : [];
+
+      for (const message of rawMessages as unknown[]) {
+        if (!isRecord(message)) continue;
+        const recipient = extractRecipientPhone(message, value);
+        if (recipient && typeof message.id === 'string' && message.id.length > 0) {
+          echoes.push({ to: recipient, id: message.id });
         }
       }
     }
   }
   return echoes;
+}
+
+function extractRecipientPhone(
+  message: Record<string, unknown>,
+  value: Record<string, unknown>,
+): string | undefined {
+  if (typeof message.to === 'string') {
+    const cleaned = message.to.replace(/^\+/, '').trim();
+    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
+  }
+  if (typeof message.recipient_id === 'string') {
+    const cleaned = message.recipient_id.replace(/^\+/, '').trim();
+    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
+  }
+  if (
+    Array.isArray(value.contacts) &&
+    value.contacts.length > 0 &&
+    isRecord(value.contacts[0]) &&
+    typeof value.contacts[0].wa_id === 'string'
+  ) {
+    const cleaned = value.contacts[0].wa_id.replace(/^\+/, '').trim();
+    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
+  }
+  return undefined;
+}
+
+function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEcho | undefined {
+  if (
+    !isRecord(body) ||
+    typeof body.event !== 'string' ||
+    body.phoneNumberId !== phoneNumberId ||
+    typeof body.messageId !== 'string' ||
+    body.messageId.length === 0
+  ) {
+    return undefined;
+  }
+  const event = body.event.toLowerCase();
+  if (event.includes('echo') || event.includes('outbound') || event === 'message:sent') {
+    const rawTo =
+      typeof body.to === 'string'
+        ? body.to
+        : typeof body.recipient === 'string'
+          ? body.recipient
+          : undefined;
+    if (rawTo) {
+      const cleaned = rawTo.replace(/^\+/, '').trim();
+      if (DIGITS_ONLY_PATTERN.test(cleaned)) {
+        return { to: cleaned, id: body.messageId };
+      }
+    }
+  }
+  return undefined;
 }
 
 function isValidEnvelope(

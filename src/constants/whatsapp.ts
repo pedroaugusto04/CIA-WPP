@@ -2,6 +2,7 @@ export const WHATSAPP_GRAPH_ORIGIN = 'https://graph.facebook.com';
 export const WhatsAppField = {
   MESSAGES: 'messages',
   SMB_MESSAGE_ECHOES: 'smb_message_echoes',
+  MESSAGE_ECHOES: 'message_echoes',
 } as const;
 export const WhatsAppMessageType = {
   TEXT: 'text',

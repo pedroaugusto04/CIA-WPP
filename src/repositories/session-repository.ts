@@ -14,7 +14,14 @@ const MAX_INVALID_ATTEMPTS = 2;
 
 type RepositoryConfig = Pick<
   AppConfig,
-  'stateFile' | 'sessionHashSecret' | 'sessionTtlMs' | 'deduplicationTtlMs' | 'deduplicationLimit' | 'monthlyMessageLimit' | 'shortMessageLimit' | 'shortWindowMs'
+  | 'stateFile'
+  | 'sessionHashSecret'
+  | 'sessionTtlMs'
+  | 'deduplicationTtlMs'
+  | 'deduplicationLimit'
+  | 'monthlyMessageLimit'
+  | 'shortMessageLimit'
+  | 'shortWindowMs'
 >;
 
 interface StoredState {
@@ -75,21 +82,45 @@ function validateState(value: unknown): StoredState {
     processed[key] = timestamp;
   }
   const outbound: Record<string, number[]> = {};
-  if (isRecord(value.outbound)) for (const [key, stamps] of Object.entries(value.outbound)) {
-    if ((key !== 'monthly' && !HASHED_IDENTIFIER_PATTERN.test(key)) || !Array.isArray(stamps) || stamps.some((n) => typeof n !== 'number' || !Number.isSafeInteger(n))) throw new ApplicationError(ErrorCode.STATE_INVALID, 'Contador inválido no arquivo de estado.');
-    outbound[key] = stamps;
-  }
+  if (isRecord(value.outbound))
+    for (const [key, stamps] of Object.entries(value.outbound)) {
+      if (
+        (key !== 'monthly' && !HASHED_IDENTIFIER_PATTERN.test(key)) ||
+        !Array.isArray(stamps) ||
+        stamps.some((n) => typeof n !== 'number' || !Number.isSafeInteger(n))
+      )
+        throw new ApplicationError(
+          ErrorCode.STATE_INVALID,
+          'Contador inválido no arquivo de estado.',
+        );
+      outbound[key] = stamps;
+    }
   const limitNotices: Record<string, number> = {};
-  if (isRecord(value.limitNotices)) for (const [key, timestamp] of Object.entries(value.limitNotices)) {
-    if (!HASHED_IDENTIFIER_PATTERN.test(key) || typeof timestamp !== 'number' || !Number.isSafeInteger(timestamp)) throw new ApplicationError(ErrorCode.STATE_INVALID, 'Aviso de limite inválido no arquivo de estado.');
-    limitNotices[key] = timestamp;
-  }
+  if (isRecord(value.limitNotices))
+    for (const [key, timestamp] of Object.entries(value.limitNotices)) {
+      if (
+        !HASHED_IDENTIFIER_PATTERN.test(key) ||
+        typeof timestamp !== 'number' ||
+        !Number.isSafeInteger(timestamp)
+      )
+        throw new ApplicationError(
+          ErrorCode.STATE_INVALID,
+          'Aviso de limite inválido no arquivo de estado.',
+        );
+      limitNotices[key] = timestamp;
+    }
   return { version: STATE_SCHEMA_VERSION, sessions, processed, outbound, limitNotices };
 }
 
 /** Uma instância por arquivo; operações serializadas pelo serviço. Não guarda respostas. */
 export class SessionRepository {
-  private state: StoredState = { version: STATE_SCHEMA_VERSION, sessions: {}, processed: {}, outbound: {}, limitNotices: {} };
+  private state: StoredState = {
+    version: STATE_SCHEMA_VERSION,
+    sessions: {},
+    processed: {},
+    outbound: {},
+    limitNotices: {},
+  };
 
   constructor(private readonly config: RepositoryConfig) {}
 
@@ -125,12 +156,23 @@ export class SessionRepository {
     return { ...session };
   }
 
-  getOperationalStats(now = Date.now()): { monthlySent: number; monthlyRemaining: number; trackedSessions: number } {
+  getOperationalStats(now = Date.now()): {
+    monthlySent: number;
+    monthlyRemaining: number;
+    trackedSessions: number;
+  } {
     const sent = (this.state.outbound.monthly ?? []).filter((stamp) => {
       const date = new Date(stamp);
-      return date.getUTCMonth() === new Date(now).getUTCMonth() && date.getUTCFullYear() === new Date(now).getUTCFullYear();
+      return (
+        date.getUTCMonth() === new Date(now).getUTCMonth() &&
+        date.getUTCFullYear() === new Date(now).getUTCFullYear()
+      );
     }).length;
-    return { monthlySent: sent, monthlyRemaining: Math.max(0, this.config.monthlyMessageLimit - sent), trackedSessions: Object.keys(this.state.sessions).length };
+    return {
+      monthlySent: sent,
+      monthlyRemaining: Math.max(0, this.config.monthlyMessageLimit - sent),
+      trackedSessions: Object.keys(this.state.sessions).length,
+    };
   }
 
   async commit(
@@ -147,16 +189,36 @@ export class SessionRepository {
     await this.persist(next);
   }
 
-  async reserveOutbound(phone: string, now = Date.now()): Promise<'ok' | 'short' | 'short-silent' | 'monthly'> {
+  async reserveOutbound(
+    phone: string,
+    now = Date.now(),
+  ): Promise<'ok' | 'short' | 'short-silent' | 'monthly'> {
     const next = structuredClone(this.state);
     const contact = this.hash('session', phone);
-    const monthly = (next.outbound.monthly ?? []).filter((stamp) => new Date(stamp).getUTCMonth() === new Date(now).getUTCMonth() && new Date(stamp).getUTCFullYear() === new Date(now).getUTCFullYear());
+    const monthly = (next.outbound.monthly ?? []).filter(
+      (stamp) =>
+        new Date(stamp).getUTCMonth() === new Date(now).getUTCMonth() &&
+        new Date(stamp).getUTCFullYear() === new Date(now).getUTCFullYear(),
+    );
     if (monthly.length >= this.config.monthlyMessageLimit) return 'monthly';
-    const stamps = (next.outbound[contact] ?? []).filter((stamp) => now - stamp < this.config.shortWindowMs);
+
+    const lastNotice = next.limitNotices[contact];
+    if (lastNotice !== undefined) {
+      if (now - lastNotice < this.config.shortWindowMs) {
+        return 'short-silent';
+      }
+      delete next.limitNotices[contact];
+    }
+
+    const stamps = (next.outbound[contact] ?? []).filter(
+      (stamp) => now - stamp < this.config.shortWindowMs,
+    );
     if (stamps.length >= this.config.shortMessageLimit) {
-      const lastNotice = next.limitNotices[contact];
-      if (lastNotice !== undefined && now - lastNotice < this.config.shortWindowMs) return 'short-silent';
       next.limitNotices[contact] = now;
+      stamps.push(now);
+      next.outbound[contact] = stamps;
+      monthly.push(now);
+      next.outbound.monthly = monthly;
       await this.persist(next);
       return 'short';
     }
@@ -184,14 +246,18 @@ export class SessionRepository {
         .sort((a, b) => a[1] - b[1])
         .slice(-this.config.deduplicationLimit),
     );
-    state.outbound.monthly = (state.outbound.monthly ?? []).filter((stamp) => now - stamp < 32 * 86400000);
+    state.outbound.monthly = (state.outbound.monthly ?? []).filter(
+      (stamp) => now - stamp < 32 * 86400000,
+    );
     for (const [key, stamps] of Object.entries(state.outbound)) {
       if (key !== 'monthly') {
         const recent = stamps.filter((stamp) => now - stamp < this.config.shortWindowMs);
-        if (recent.length) state.outbound[key] = recent; else delete state.outbound[key];
+        if (recent.length) state.outbound[key] = recent;
+        else delete state.outbound[key];
       }
     }
-    for (const [key, timestamp] of Object.entries(state.limitNotices)) if (now - timestamp >= this.config.shortWindowMs) delete state.limitNotices[key];
+    for (const [key, timestamp] of Object.entries(state.limitNotices))
+      if (now - timestamp >= this.config.shortWindowMs) delete state.limitNotices[key];
   }
 
   private async persist(next: StoredState): Promise<void> {
