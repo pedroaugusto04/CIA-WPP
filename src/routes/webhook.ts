@@ -44,9 +44,23 @@ export function registerWebhookRoutes(
   }
 }
 
-function payloadShape(value: unknown, depth = 0): unknown {
+const SAFE_PROTOCOL_KEYS: ReadonlySet<string> = new Set([
+  'event',
+  'field',
+  'object',
+  'messaging_product',
+  'type',
+  'direction',
+]);
+
+function payloadShape(value: unknown, depth = 0, key?: string): unknown {
   if (value === null) return null;
-  if (typeof value === 'string') return '<string>';
+  if (typeof value === 'string') {
+    if (key && SAFE_PROTOCOL_KEYS.has(key) && value.length <= 64) {
+      return value;
+    }
+    return '<string>';
+  }
   if (typeof value === 'number') return '<number>';
   if (typeof value === 'boolean') return '<boolean>';
   if (Array.isArray(value)) {
@@ -62,7 +76,7 @@ function payloadShape(value: unknown, depth = 0): unknown {
     return Object.fromEntries(
       Object.entries(value)
         .slice(0, 40)
-        .map(([key, item]) => [key, payloadShape(item, depth + 1)]),
+        .map(([entryKey, item]) => [entryKey, payloadShape(item, depth + 1, entryKey)]),
     );
   }
   return `<${typeof value}>`;

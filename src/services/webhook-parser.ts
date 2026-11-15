@@ -34,10 +34,21 @@ export function extractMessages(body: unknown, phoneNumberId: string): InboundMe
   return result;
 }
 
+function isGrowhubEchoEvent(event: string): boolean {
+  const normalized = event.toLowerCase();
+  return (
+    normalized.includes('echo') ||
+    normalized.includes('outbound') ||
+    normalized === 'message.sent' ||
+    normalized === 'message:sent'
+  );
+}
+
 function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMessage | undefined {
   if (
     !isRecord(body) ||
     typeof body.event !== 'string' ||
+    isGrowhubEchoEvent(body.event) ||
     body.phoneNumberId !== phoneNumberId ||
     typeof body.from !== 'string' ||
     !DIGITS_ONLY_PATTERN.test(body.from) ||
@@ -129,14 +140,15 @@ function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEch
   ) {
     return undefined;
   }
-  const event = body.event.toLowerCase();
-  if (event.includes('echo') || event.includes('outbound') || event === 'message:sent') {
+  if (isGrowhubEchoEvent(body.event)) {
     const rawTo =
       typeof body.to === 'string'
         ? body.to
         : typeof body.recipient === 'string'
           ? body.recipient
-          : undefined;
+          : typeof body.from === 'string'
+            ? body.from
+            : undefined;
     if (rawTo) {
       const cleaned = rawTo.replace(/^\+/, '').trim();
       if (DIGITS_ONLY_PATTERN.test(cleaned)) {
