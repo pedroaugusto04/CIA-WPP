@@ -517,6 +517,30 @@ test('rotas validam handshake, preservam 400 e retornam 503 sem vazar detalhes',
   assert.equal(calls, 2);
 });
 
+test('parser aceita instantes equivalentes e ignora datas sem fuso explícito', () => {
+  const growhubPayload = {
+    event: 'message.received',
+    phoneNumberId: '123',
+    from: '5511',
+    messageId: 'message-with-date',
+    type: 'text',
+    content: 'oi',
+  };
+  const expected = Date.UTC(2026, 10, 30, 15);
+  for (const timestamp of [
+    expected,
+    String(expected / 1000),
+    '2026-11-30T15:00:00Z',
+    '2026-11-30T12:00:00-03:00',
+  ]) {
+    assert.equal(extractMessages({ ...growhubPayload, timestamp }, '123')[0]?.sentAt, expected);
+  }
+  assert.equal(
+    extractMessages({ ...growhubPayload, timestamp: '2026-11-30T12:00:00' }, '123')[0]?.sentAt,
+    undefined,
+  );
+});
+
 test('webhook descarta mensagem vencida pelo horário original, mesmo na primeira entrega', async (context) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-expired-'));
   context.after(() => rm(dir, { recursive: true, force: true }));

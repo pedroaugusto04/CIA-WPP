@@ -96,7 +96,7 @@ O arquivo atual usa o formato v3. Arquivos de versões anteriores são rejeitado
 
 Mensagens de uma mesma transição são agrupadas num único envio sempre que os limites de tamanho da Meta permitem. Listas interativas mantêm sua seleção tocável e textos que excedam o limite são divididos. A fila serializa processamento e gravação, e o arquivo é substituído atomicamente.
 
-O prazo para responder começa no horário da mensagem informado no webhook. Sem esse horário, o bot persiste a hora do primeiro recebimento para calcular o prazo em novas tentativas. Esse registro segue a política de retenção da deduplicação. O webhook confirma eventos vencidos com `200` sem responder ao contato ou alterar a sessão. Falhas podem retornar `503` e uma reentrega dentro do prazo pode tentar de novo. Se a Meta já tiver aceitado o primeiro envio antes da falha, pode haver uma resposta duplicada dentro da janela.
+O prazo para responder começa no horário da mensagem informado no webhook. O bot aceita timestamps Unix e datas ISO com fuso explícito. Quando o horário está ausente ou é ambíguo, o bot persiste a hora do primeiro recebimento para calcular o prazo em novas tentativas. Esse registro segue a política de retenção da deduplicação. O webhook confirma eventos vencidos com `200` sem responder ao contato ou alterar a sessão. Falhas podem retornar `503` e uma reentrega dentro do prazo pode tentar de novo. Se a Meta já tiver aceitado o primeiro envio antes da falha, pode haver uma resposta duplicada dentro da janela.
 
 ## Verificar
 

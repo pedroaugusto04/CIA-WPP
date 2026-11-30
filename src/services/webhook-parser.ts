@@ -78,7 +78,10 @@ function parseTimestamp(value: unknown): number | undefined {
   if (typeof value === 'number' || (typeof value === 'string' && DIGITS_ONLY_PATTERN.test(value))) {
     timestamp = Number(value);
     if (timestamp < 100_000_000_000) timestamp *= MILLISECONDS_PER_SECOND;
-  } else if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+  } else if (
+    typeof value === 'string' &&
+    /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})$/i.test(value)
+  ) {
     timestamp = Date.parse(value);
   } else {
     return undefined;
