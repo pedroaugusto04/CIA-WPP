@@ -19,78 +19,86 @@ interface DeliveryStatus {
   errorCodes: number[];
 }
 
-export function extractDeliveryStatuses(body: unknown, phoneNumberId: string): DeliveryStatus[] {
-  if (!isRecord(body) || !Array.isArray(body.entry)) return [];
-  const result: DeliveryStatus[] = [];
+function* metaChangesForNumber(
+  body: unknown,
+  phoneNumberId: string,
+  ...fields: string[]
+): Generator<Record<string, unknown>> {
+  if (!isRecord(body) || !Array.isArray(body.entry)) return;
   for (const entry of body.entry as unknown[]) {
     if (!isRecord(entry) || !Array.isArray(entry.changes)) continue;
     for (const change of entry.changes as unknown[]) {
-      if (!isRecord(change) || change.field !== WhatsAppField.MESSAGES || !isRecord(change.value))
-        continue;
-      const { metadata, statuses } = change.value;
       if (
-        !isRecord(metadata) ||
-        metadata.phone_number_id !== phoneNumberId ||
-        !Array.isArray(statuses)
+        !isRecord(change) ||
+        !fields.some((field) => field === change.field) ||
+        !isRecord(change.value)
       )
         continue;
-      for (const item of statuses as unknown[]) {
-        if (
-          !isRecord(item) ||
-          typeof item.id !== 'string' ||
-          item.id.length === 0 ||
-          typeof item.status !== 'string' ||
-          !DELIVERY_STATUSES.has(item.status)
-        )
-          continue;
-        const reportedAt = parseTimestamp(item.timestamp);
-        const errorCodes = Array.isArray(item.errors)
-          ? item.errors.flatMap((error: unknown) =>
-              isRecord(error) && typeof error.code === 'number' && Number.isSafeInteger(error.code)
-                ? [error.code]
-                : [],
-            )
-          : [];
-        result.push({
-          id: item.id,
-          status: item.status,
-          ...(reportedAt === undefined ? {} : { reportedAt }),
-          errorCodes,
-        });
+
+      const { metadata } = change.value;
+      if (isRecord(metadata) && metadata.phone_number_id === phoneNumberId) {
+        yield change.value;
       }
+    }
+  }
+}
+
+export function extractDeliveryStatuses(body: unknown, phoneNumberId: string): DeliveryStatus[] {
+  const result: DeliveryStatus[] = [];
+  for (const { statuses } of metaChangesForNumber(body, phoneNumberId, WhatsAppField.MESSAGES)) {
+    if (!Array.isArray(statuses)) continue;
+    for (const item of statuses as unknown[]) {
+      const status = parseDeliveryStatus(item);
+      if (status) result.push(status);
     }
   }
   return result;
 }
 
+function parseDeliveryStatus(item: unknown): DeliveryStatus | undefined {
+  if (
+    !isRecord(item) ||
+    typeof item.id !== 'string' ||
+    item.id.length === 0 ||
+    typeof item.status !== 'string' ||
+    !DELIVERY_STATUSES.has(item.status)
+  ) {
+    return undefined;
+  }
+
+  const reportedAt = parseTimestamp(item.timestamp);
+  const errorCodes = Array.isArray(item.errors)
+    ? item.errors.flatMap((error: unknown) =>
+        isRecord(error) && typeof error.code === 'number' && Number.isSafeInteger(error.code)
+          ? [error.code]
+          : [],
+      )
+    : [];
+  return {
+    id: item.id,
+    status: item.status,
+    ...(reportedAt === undefined ? {} : { reportedAt }),
+    errorCodes,
+  };
+}
+
 export function extractMessages(body: unknown, phoneNumberId: string): InboundMessage[] {
   const growhubMessage = extractGrowhubMessage(body, phoneNumberId);
   if (growhubMessage) return [growhubMessage];
-  if (!isRecord(body) || !Array.isArray(body.entry)) return [];
+
   const result: InboundMessage[] = [];
-  for (const entry of body.entry as unknown[]) {
-    if (!isRecord(entry) || !Array.isArray(entry.changes)) continue;
-    for (const change of entry.changes as unknown[]) {
-      if (!isRecord(change) || change.field !== WhatsAppField.MESSAGES || !isRecord(change.value))
-        continue;
-      const value = change.value;
-      if (
-        !isRecord(value.metadata) ||
-        value.metadata.phone_number_id !== phoneNumberId ||
-        !Array.isArray(value.messages)
-      )
-        continue;
-      for (const message of value.messages as unknown[]) {
-        if (!isRecord(message) || !isValidEnvelope(message)) continue;
-        if (message.type === WhatsAppMessageType.REACTION) continue;
-        const sentAt = parseTimestamp(message.timestamp);
-        result.push({
-          from: message.from,
-          id: message.id,
-          ...(sentAt === undefined ? {} : { sentAt }),
-          content: messageContent(message),
-        });
-      }
+  for (const { messages } of metaChangesForNumber(body, phoneNumberId, WhatsAppField.MESSAGES)) {
+    if (!Array.isArray(messages)) continue;
+    for (const message of messages as unknown[]) {
+      if (!isRecord(message) || !isValidEnvelope(message)) continue;
+      if (message.type === WhatsAppMessageType.REACTION) continue;
+      const sentAt = parseTimestamp(message.timestamp);
+      result.push({
+        from: message.from,
+        id: message.id,
+        ...(sentAt === undefined ? {} : { sentAt }),
+        content: messageContent(message),
+      });
     }
   }
   return result;
@@ -151,35 +159,24 @@ function parseTimestamp(value: unknown): number | undefined {
 export function extractHumanReplyEchoes(body: unknown, phoneNumberId: string): HumanReplyEcho[] {
   const growhubEcho = extractGrowhubEcho(body, phoneNumberId);
   if (growhubEcho) return [growhubEcho];
-  if (!isRecord(body) || !Array.isArray(body.entry)) return [];
   const echoes: HumanReplyEcho[] = [];
-  for (const entry of body.entry as unknown[]) {
-    if (!isRecord(entry) || !Array.isArray(entry.changes)) continue;
-    for (const change of entry.changes as unknown[]) {
-      if (
-        !isRecord(change) ||
-        (change.field !== WhatsAppField.SMB_MESSAGE_ECHOES &&
-          change.field !== WhatsAppField.MESSAGE_ECHOES &&
-          change.field !== 'message_echoes' &&
-          change.field !== 'smb_message_echoes') ||
-        !isRecord(change.value)
-      )
-        continue;
-      const value = change.value;
-      if (!isRecord(value.metadata) || value.metadata.phone_number_id !== phoneNumberId) continue;
+  for (const value of metaChangesForNumber(
+    body,
+    phoneNumberId,
+    WhatsAppField.SMB_MESSAGE_ECHOES,
+    WhatsAppField.MESSAGE_ECHOES,
+  )) {
+    const rawMessages = Array.isArray(value.message_echoes)
+      ? value.message_echoes
+      : Array.isArray(value.messages)
+        ? value.messages
+        : [];
 
-      const rawMessages = Array.isArray(value.message_echoes)
-        ? value.message_echoes
-        : Array.isArray(value.messages)
-          ? value.messages
-          : [];
-
-      for (const message of rawMessages as unknown[]) {
-        if (!isRecord(message)) continue;
-        const recipient = extractRecipientPhone(message, value);
-        if (recipient && typeof message.id === 'string' && message.id.length > 0) {
-          echoes.push({ to: recipient, id: message.id });
-        }
+    for (const message of rawMessages as unknown[]) {
+      if (!isRecord(message)) continue;
+      const recipient = extractRecipientPhone(message, value);
+      if (recipient && typeof message.id === 'string' && message.id.length > 0) {
+        echoes.push({ to: recipient, id: message.id });
       }
     }
   }

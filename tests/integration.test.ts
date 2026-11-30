@@ -12,7 +12,11 @@ import { transitionAttendance as runTransition } from '../src/flows/cia/attendan
 import type { AttendanceConfig, Session } from '../src/domain/attendance/types.js';
 import { SessionRepository } from '../src/repositories/session-repository.js';
 import { AttendanceService } from '../src/services/attendance-service.js';
-import { extractHumanReplyEchoes, extractMessages } from '../src/services/webhook-parser.js';
+import {
+  extractDeliveryStatuses,
+  extractHumanReplyEchoes,
+  extractMessages,
+} from '../src/services/webhook-parser.js';
 import { buildApp } from '../src/app.js';
 import { combineOutboundMessages } from '../src/utils/outbound-message.js';
 
@@ -479,6 +483,50 @@ test('parser ignora echoes, mensagens inválidas e outros números', () => {
     reaction: { message_id: 'outbound-id', emoji: '👍' },
   } as (typeof reaction.entry)[0]['changes'][0]['value']['messages'][0];
   assert.deepEqual(extractMessages(reaction, '123'), []);
+});
+
+test('parser filtra atualizações e preserva a ordem dos status válidos em um lote', () => {
+  const change = (field: string, phoneNumberId: string, statuses: unknown) => ({
+    field,
+    value: { metadata: { phone_number_id: phoneNumberId }, statuses },
+  });
+  const delivered = { id: 'first', status: 'delivered' };
+  const webhook = {
+    entry: [
+      null,
+      {
+        changes: [
+          null,
+          change('message_echoes', '123', [delivered]),
+          change('messages', '999', [delivered]),
+          change('messages', '123', delivered),
+          change('messages', '123', [null, { ...delivered, id: '' }, delivered]),
+        ],
+      },
+      {
+        changes: [
+          change('messages', '123', [
+            { id: 'unknown-status', status: 'unknown' },
+            {
+              id: 'second',
+              status: 'failed',
+              timestamp: '2026-11-30T12:00:00-03:00',
+              errors: [{ code: 131000 }, { code: '131001' }, { code: 2.5 }, null],
+            },
+          ]),
+        ],
+      },
+    ],
+  };
+  assert.deepEqual(extractDeliveryStatuses(webhook, '123'), [
+    { ...delivered, errorCodes: [] },
+    {
+      id: 'second',
+      status: 'failed',
+      reportedAt: Date.UTC(2026, 10, 30, 15),
+      errorCodes: [131000],
+    },
+  ]);
 });
 
 test('rotas validam handshake, preservam 400 e retornam 503 sem vazar detalhes', async (context) => {
