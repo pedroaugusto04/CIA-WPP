@@ -495,6 +495,45 @@ test('parser ignora echoes, mensagens inválidas e outros números', () => {
   assert.deepEqual(extractMessages(reaction, '123'), []);
 });
 
+test('parser usa o mesmo telefone para mensagens e ecos da Meta e do GrowHub', () => {
+  const phone = '5511999998888';
+  const formatted = `  +${phone}  `;
+  const meta = structuredClone(payload);
+  meta.entry[0]!.changes[0]!.value.messages[0]!.from = formatted;
+  const growhub = {
+    event: 'message.received',
+    phoneNumberId: '123',
+    from: formatted,
+    messageId: 'growhub-in',
+    type: 'text',
+    content: 'oi',
+  };
+  const metaEcho = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'message_echoes',
+            value: {
+              metadata: { phone_number_id: '123' },
+              message_echoes: [{ id: 'meta-out', to: '+', recipient_id: formatted }],
+            },
+          },
+        ],
+      },
+    ],
+  };
+
+  assert.equal(extractMessages(meta, '123')[0]?.from, phone);
+  assert.equal(extractMessages(growhub, '123')[0]?.from, phone);
+  assert.equal(extractHumanReplyEchoes(metaEcho, '123')[0]?.to, phone);
+  assert.equal(
+    extractHumanReplyEchoes({ ...growhub, event: 'message.sent', to: formatted }, '123')[0]?.to,
+    phone,
+  );
+  assert.deepEqual(extractMessages({ ...growhub, from: '55-11999998888' }, '123'), []);
+});
+
 test('parser filtra atualizações e preserva a ordem dos status válidos em um lote', () => {
   const change = (field: string, phoneNumberId: string, statuses: unknown) => ({
     field,

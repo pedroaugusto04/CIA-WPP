@@ -2,6 +2,7 @@ import { DIGITS_ONLY_PATTERN } from '../constants/patterns.js';
 import { MILLISECONDS_PER_SECOND } from '../constants/runtime.js';
 import { WhatsAppField, WhatsAppMessageType } from '../constants/whatsapp.js';
 import type { HumanReplyEcho, InboundMessage } from '../types/whatsapp.js';
+import { normalizePhoneNumber } from '../utils/phone.js';
 import { isRecord } from '../utils/validation.js';
 
 export function webhookFormat(body: unknown): 'growhub' | 'meta' | 'unknown' {
@@ -92,9 +93,11 @@ export function extractMessages(body: unknown, phoneNumberId: string): InboundMe
     for (const message of messages as unknown[]) {
       if (!isRecord(message) || !isValidEnvelope(message)) continue;
       if (message.type === WhatsAppMessageType.REACTION) continue;
+      const from = normalizePhoneNumber(message.from);
+      if (!from) continue;
       const sentAt = parseTimestamp(message.timestamp);
       result.push({
-        from: message.from,
+        from,
         id: message.id,
         ...(sentAt === undefined ? {} : { sentAt }),
         content: messageContent(message),
@@ -120,8 +123,6 @@ function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMes
     typeof body.event !== 'string' ||
     isGrowhubEchoEvent(body.event) ||
     body.phoneNumberId !== phoneNumberId ||
-    typeof body.from !== 'string' ||
-    !DIGITS_ONLY_PATTERN.test(body.from) ||
     typeof body.messageId !== 'string' ||
     body.messageId.length === 0 ||
     typeof body.type !== 'string' ||
@@ -131,9 +132,11 @@ function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMes
     return undefined;
   }
 
+  const from = normalizePhoneNumber(body.from);
+  if (!from) return undefined;
   const sentAt = parseTimestamp(body.timestamp);
   return {
-    from: body.from,
+    from,
     id: body.messageId,
     ...(sentAt === undefined ? {} : { sentAt }),
     content: { type: 'text', text: body.content.trim() },
@@ -189,16 +192,10 @@ function extractRecipientPhone(
 ): string | undefined {
   const contact = Array.isArray(value.contacts) ? value.contacts[0] : undefined;
   return (
-    normalizeRecipientPhone(message.to) ??
-    normalizeRecipientPhone(message.recipient_id) ??
-    normalizeRecipientPhone(isRecord(contact) ? contact.wa_id : undefined)
+    normalizePhoneNumber(message.to) ??
+    normalizePhoneNumber(message.recipient_id) ??
+    normalizePhoneNumber(isRecord(contact) ? contact.wa_id : undefined)
   );
-}
-
-function normalizeRecipientPhone(phone: unknown): string | undefined {
-  if (typeof phone !== 'string') return undefined;
-  const normalized = phone.replace(/^\+/, '').trim();
-  return DIGITS_ONLY_PATTERN.test(normalized) ? normalized : undefined;
 }
 
 function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEcho | undefined {
@@ -218,19 +215,15 @@ function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEch
       : typeof body.recipient === 'string'
         ? body.recipient
         : body.from;
-  const to = normalizeRecipientPhone(rawTo);
+  const to = normalizePhoneNumber(rawTo);
   return to === undefined ? undefined : { to, id: body.messageId };
 }
 
 function isValidEnvelope(
   message: Record<string, unknown>,
-): message is Record<string, unknown> & { from: string; id: string; type: string } {
+): message is Record<string, unknown> & { id: string; type: string } {
   return (
-    typeof message.from === 'string' &&
-    DIGITS_ONLY_PATTERN.test(message.from) &&
-    typeof message.id === 'string' &&
-    message.id.length > 0 &&
-    typeof message.type === 'string'
+    typeof message.id === 'string' && message.id.length > 0 && typeof message.type === 'string'
   );
 }
 
