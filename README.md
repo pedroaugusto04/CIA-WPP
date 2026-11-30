@@ -98,6 +98,20 @@ Mensagens de uma mesma transição são agrupadas num único envio sempre que os
 
 O prazo para responder começa no horário da mensagem informado no webhook. O bot aceita timestamps Unix e datas ISO com fuso explícito. Quando o horário está ausente ou é ambíguo, o bot persiste a hora do primeiro recebimento para calcular o prazo em novas tentativas. Esse registro segue a política de retenção da deduplicação. O webhook confirma eventos vencidos com `200` sem responder ao contato ou alterar a sessão. Falhas podem retornar `503` e uma reentrega dentro do prazo pode tentar de novo. Se a Meta já tiver aceitado o primeiro envio antes da falha, pode haver uma resposta duplicada dentro da janela.
 
+## Investigar entregas e falhas
+
+Na VPS, consulte os logs JSON do container. O nível padrão `info` inclui eventos de entrada, tentativas de envio e status. O Compose mantém até três arquivos de 10 MB por container.
+
+```sh
+docker logs --since 2h whatsapp-webhook 2>&1
+docker logs --since 2h whatsapp-webhook 2>&1 | grep -F '<reqId-ou-referencia>'
+```
+
+- `reqId` acompanha uma requisição HTTP. O evento `webhook_received` informa a hora em UTC, o formato recebido (`meta`, `growhub` ou `unknown`) e quantos eventos foram reconhecidos. O formato é inferido do payload. `http_response` registra o status e a duração da requisição. `http_request_aborted` registra desconexões detectadas antes da conclusão.
+- `messageRef` é estável para o mesmo ID recebido em várias requisições. `inbound_result` indica duplicação, expiração, limitação ou falha. `messageAgeMs` é a idade calculada quando há uma referência de horário, e `timeSource` informa se o prazo veio do provedor ou do primeiro recebimento. Se `stage=state_commit` e `acceptedSendCount > 0`, a Meta aceitou um envio antes da falha local.
+- `whatsapp_send_attempt` e `whatsapp_send_result` registram as tentativas, o resultado da API e o código de erro do provedor quando disponível. O `outboundRef` do envio aceito aparece também em `whatsapp_delivery_status` quando o webhook recebe o status correspondente em formato Meta.
+- `contactRef`, `messageRef` e `outboundRef` são referências HMAC. Os logs do bot não incluem telefone, texto da mensagem, token, query string ou corpo bruto de requisição ou resposta.
+
 ## Verificar
 
 ```sh

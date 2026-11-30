@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs';
 import { parseEnv } from 'node:util';
 import os from 'node:os';
 import path from 'node:path';
+import { Writable } from 'node:stream';
 import { loadConfig } from '../src/config/env.js';
 import { AttendanceState as State } from '../src/domain/attendance/types.js';
 import { transitionAttendance as runTransition } from '../src/flows/cia/attendance-machine.js';
@@ -515,6 +516,154 @@ test('rotas validam handshake, preservam 400 e retornam 503 sem vazar detalhes',
   assert.equal((await app.inject({ method: 'POST', url: '/webhook', payload })).statusCode, 200);
   assert.equal((await app.inject({ method: 'POST', url: '/webhook', payload })).statusCode, 200);
   assert.equal(calls, 2);
+});
+
+test('logs correlacionam webhook, envio, reentrega e entrega sem dados brutos', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-logs-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({
+    ...environment,
+    STATE_FILE: path.join(dir, 'sessions.json'),
+    LOG_LEVEL: 'info',
+    WEBHOOK_LOG_PAYLOAD_SHAPE: 'true',
+    META_VERIFY_TOKEN: 'private-verification-token',
+  });
+  let output = '';
+  const stream = new Writable({
+    write(chunk, _encoding, callback) {
+      output += chunk.toString();
+      callback();
+    },
+  });
+  const app = await buildApp(config, stream);
+  context.after(() => app.close());
+  const send = context.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ messages: [{ id: 'private-outbound-id' }] }),
+  );
+  const postWebhook = (payload: object) => app.inject({ method: 'POST', url: '/webhook', payload });
+
+  assert.equal(
+    (
+      await app.inject({
+        url: '/webhook?hub.mode=subscribe&hub.verify_token=private-verification-token&hub.challenge=private-challenge',
+        headers: { 'x-request-id': 'private-request-header' },
+      })
+    ).statusCode,
+    200,
+  );
+  const inbound = {
+    event: 'message.received',
+    phoneNumberId: '123',
+    from: '5511987654321',
+    messageId: 'private-inbound-id',
+    type: 'text',
+    content: 'private-message-content',
+    'private-custom-key': 'private-custom-value',
+    timestamp: Date.now() - 1500,
+  };
+  assert.equal((await postWebhook(inbound)).statusCode, 200);
+  assert.equal((await postWebhook(inbound)).statusCode, 200);
+  assert.equal(send.mock.callCount(), 1);
+
+  const delivery = {
+    entry: [
+      {
+        changes: [
+          {
+            field: 'messages',
+            value: {
+              metadata: { phone_number_id: '123' },
+              statuses: [
+                {
+                  id: 'private-outbound-id',
+                  status: 'delivered',
+                  recipient_id: inbound.from,
+                },
+              ],
+            },
+          },
+        ],
+      },
+    ],
+  };
+  assert.equal((await postWebhook(delivery)).statusCode, 200);
+  assert.equal(send.mock.callCount(), 1);
+
+  send.mock.mockImplementation(async () =>
+    Response.json(
+      { error: { code: 100, error_subcode: 7, message: 'private-provider-error' } },
+      { status: 400 },
+    ),
+  );
+  assert.equal(
+    (await postWebhook({ ...inbound, messageId: 'private-failed-id', content: 'menu' })).statusCode,
+    503,
+  );
+  assert.equal(
+    (
+      await app.inject({
+        method: 'POST',
+        url: '/webhook',
+        headers: { 'content-type': 'application/json' },
+        payload: '{invalid:"private-invalid-json"}',
+      })
+    ).statusCode,
+    400,
+  );
+  send.mock.mockImplementation(async () =>
+    Response.json({ messages: [{ id: 'private-accepted-before-state-failure' }] }),
+  );
+  const commit = context.mock.method(SessionRepository.prototype, 'commit', async () => {
+    throw Object.assign(new Error('private-file-error'), { code: 'ENOSPC' });
+  });
+  try {
+    assert.equal(
+      (await postWebhook({ ...inbound, messageId: 'private-commit-failed-id', content: 'menu' }))
+        .statusCode,
+      503,
+    );
+  } finally {
+    commit.mock.restore();
+  }
+
+  const logs = output
+    .trim()
+    .split('\n')
+    .map((line) => JSON.parse(line));
+  const accepted = logs.find(
+    (line) => line.event === 'whatsapp_send_result' && line.result === 'aceito',
+  );
+  const status = logs.find((line) => line.event === 'whatsapp_delivery_status');
+  const duplicate = logs.find(
+    (line) => line.event === 'inbound_result' && line.result === 'duplicada',
+  );
+  const failed = logs.find(
+    (line) => line.event === 'whatsapp_send_result' && line.result === 'erro',
+  );
+  assert.equal(accepted.payloadFormat, 'growhub');
+  assert.match(accepted.receivedAt, /Z$/);
+  assert.equal(accepted.outboundReason, 'resposta_atendimento');
+  assert.ok(accepted.messageAgeMs >= 1500);
+  assert.equal(duplicate.messageRef, accepted.messageRef);
+  assert.notEqual(duplicate.reqId, accepted.reqId);
+  assert.equal(status.payloadFormat, 'meta');
+  assert.equal(status.status, 'delivered');
+  assert.equal(status.outboundRef, accepted.outboundRef);
+  assert.match(status.outboundRef, /^[a-f0-9]{64}$/);
+  assert.equal(failed.statusCode, 400);
+  assert.equal(failed.providerErrorCode, 100);
+  assert.equal(failed.providerErrorSubcode, 7);
+  assert.equal(
+    logs.find((line) => line.reqId === failed.reqId && line.event === 'http_response').statusCode,
+    503,
+  );
+  const stateFailure = logs.find(
+    (line) => line.event === 'inbound_result' && line.stage === 'state_commit',
+  );
+  assert.equal(stateFailure.result, 'erro');
+  assert.equal(stateFailure.errorCode, 'ENOSPC');
+  assert.equal(stateFailure.acceptedSendCount, 1);
+  assert.doesNotMatch(output, /private-|5511987654321|hub\.verify_token/);
 });
 
 test('parser aceita instantes equivalentes e ignora datas sem fuso explícito', () => {

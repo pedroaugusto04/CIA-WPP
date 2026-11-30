@@ -4,6 +4,65 @@ import { WhatsAppField, WhatsAppMessageType } from '../constants/whatsapp.js';
 import type { HumanReplyEcho, InboundMessage } from '../types/whatsapp.js';
 import { isRecord } from '../utils/validation.js';
 
+export function webhookFormat(body: unknown): 'growhub' | 'meta' | 'unknown' {
+  if (!isRecord(body)) return 'unknown';
+  if (Array.isArray(body.entry)) return 'meta';
+  return typeof body.event === 'string' && 'phoneNumberId' in body ? 'growhub' : 'unknown';
+}
+
+const DELIVERY_STATUSES = new Set(['sent', 'delivered', 'read', 'failed', 'deleted']);
+
+interface DeliveryStatus {
+  id: string;
+  status: string;
+  reportedAt?: number;
+  errorCodes: number[];
+}
+
+export function extractDeliveryStatuses(body: unknown, phoneNumberId: string): DeliveryStatus[] {
+  if (!isRecord(body) || !Array.isArray(body.entry)) return [];
+  const result: DeliveryStatus[] = [];
+  for (const entry of body.entry as unknown[]) {
+    if (!isRecord(entry) || !Array.isArray(entry.changes)) continue;
+    for (const change of entry.changes as unknown[]) {
+      if (!isRecord(change) || change.field !== WhatsAppField.MESSAGES || !isRecord(change.value))
+        continue;
+      const { metadata, statuses } = change.value;
+      if (
+        !isRecord(metadata) ||
+        metadata.phone_number_id !== phoneNumberId ||
+        !Array.isArray(statuses)
+      )
+        continue;
+      for (const item of statuses as unknown[]) {
+        if (
+          !isRecord(item) ||
+          typeof item.id !== 'string' ||
+          item.id.length === 0 ||
+          typeof item.status !== 'string' ||
+          !DELIVERY_STATUSES.has(item.status)
+        )
+          continue;
+        const reportedAt = parseTimestamp(item.timestamp);
+        const errorCodes = Array.isArray(item.errors)
+          ? item.errors.flatMap((error: unknown) =>
+              isRecord(error) && typeof error.code === 'number' && Number.isSafeInteger(error.code)
+                ? [error.code]
+                : [],
+            )
+          : [];
+        result.push({
+          id: item.id,
+          status: item.status,
+          ...(reportedAt === undefined ? {} : { reportedAt }),
+          errorCodes,
+        });
+      }
+    }
+  }
+  return result;
+}
+
 export function extractMessages(body: unknown, phoneNumberId: string): InboundMessage[] {
   const growhubMessage = extractGrowhubMessage(body, phoneNumberId);
   if (growhubMessage) return [growhubMessage];

@@ -1,3 +1,4 @@
+import type { FastifyBaseLogger } from 'fastify';
 import type { AppConfig } from '../config/env.js';
 import { HttpMethod, JSON_CONTENT_TYPE } from '../constants/http.js';
 import {
@@ -8,16 +9,28 @@ import {
 import { ApplicationError, ErrorCode } from '../errors/application-error.js';
 import type { OutboundMessage, TextSender } from '../types/whatsapp.js';
 import { isRecord } from '../utils/validation.js';
+import { logReference, safeErrorDetails } from '../utils/logging.js';
 
 type ClientConfig = Pick<
   AppConfig,
-  'accessToken' | 'graphVersion' | 'phoneNumberId' | 'requestTimeoutMs'
+  'accessToken' | 'graphVersion' | 'phoneNumberId' | 'requestTimeoutMs' | 'sessionHashSecret'
 >;
 
 export class WhatsAppClient implements TextSender {
   constructor(private readonly config: ClientConfig) {}
 
-  async send(to: string, message: OutboundMessage, deadline?: number): Promise<void> {
+  async send(
+    to: string,
+    message: OutboundMessage,
+    deadline?: number,
+    logger?: FastifyBaseLogger,
+  ): Promise<void> {
+    const log = logger?.child({ outboundProvider: 'meta_graph' });
+    const startedAt = Date.now();
+    let stage = 'prepare';
+    let statusCode: number | undefined;
+    let providerErrorCode: number | undefined;
+    let providerErrorSubcode: number | undefined;
     try {
       const content =
         message.type === 'text'
@@ -35,8 +48,14 @@ export class WhatsAppClient implements TextSender {
             };
       const timeout = Math.min(this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
       if (timeout <= 0) {
+        stage = 'deadline';
         throw new ApplicationError(ErrorCode.META_REQUEST_FAILED, 'Prazo de resposta expirado.');
       }
+      stage = 'request';
+      log?.info(
+        { event: 'whatsapp_send_attempt', timeoutMs: timeout },
+        'Solicitando envio ao WhatsApp',
+      );
       const response = await fetch(
         `${WHATSAPP_GRAPH_ORIGIN}/${this.config.graphVersion}/${this.config.phoneNumberId}/messages`,
         {
@@ -55,32 +74,60 @@ export class WhatsAppClient implements TextSender {
         },
       );
 
+      statusCode = response.status;
+      stage = 'response_json';
       const payload: unknown = await response.json();
 
       if (!response.ok) {
+        stage = 'provider_http';
         const metaError = isRecord(payload) && isRecord(payload.error) ? payload.error : undefined;
-        const metaCode = typeof metaError?.code === 'number' ? `, código ${metaError.code}` : '';
-        const detail = typeof metaError?.message === 'string' ? `: ${metaError.message}` : '';
+        if (typeof metaError?.code === 'number') providerErrorCode = metaError.code;
+        if (typeof metaError?.error_subcode === 'number')
+          providerErrorSubcode = metaError.error_subcode;
         throw new ApplicationError(
           ErrorCode.META_REQUEST_FAILED,
-          `Meta Graph API retornou HTTP ${response.status}${metaCode}${detail}.`,
+          `Meta Graph API retornou HTTP ${response.status}.`,
         );
       }
 
-      if (
-        !isRecord(payload) ||
-        !Array.isArray(payload.messages) ||
-        !payload.messages.some(
-          (message: unknown) =>
-            isRecord(message) && typeof message.id === 'string' && message.id.length > 0,
-        )
-      ) {
+      stage = 'provider_confirmation';
+      const messageId =
+        isRecord(payload) && Array.isArray(payload.messages)
+          ? (payload.messages as unknown[]).find(
+              (message): message is { id: string } =>
+                isRecord(message) && typeof message.id === 'string' && message.id.length > 0,
+            )?.id
+          : undefined;
+      if (!messageId) {
         throw new ApplicationError(
           ErrorCode.META_REQUEST_FAILED,
           'Meta não confirmou o identificador da mensagem enviada.',
         );
       }
+      log?.info(
+        {
+          event: 'whatsapp_send_result',
+          result: 'aceito',
+          statusCode,
+          durationMs: Date.now() - startedAt,
+          outboundRef: logReference(this.config.sessionHashSecret, 'message', messageId),
+        },
+        'WhatsApp aceitou o envio',
+      );
     } catch (cause) {
+      log?.error(
+        {
+          event: 'whatsapp_send_result',
+          result: 'erro',
+          stage,
+          statusCode,
+          providerErrorCode,
+          providerErrorSubcode,
+          durationMs: Date.now() - startedAt,
+          ...safeErrorDetails(cause),
+        },
+        'Falha no envio ao WhatsApp',
+      );
       if (cause instanceof ApplicationError) {
         throw cause;
       }
