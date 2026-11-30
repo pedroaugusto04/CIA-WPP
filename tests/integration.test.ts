@@ -273,11 +273,7 @@ test('navegação visual e tentativas inválidas preservam a etapa correta', () 
 
 test('mídia não suportada explica as opções e seleções antigas não avançam o fluxo', () => {
   const config = loadConfig(environment).attendance;
-  const unsupported = runTransition(
-    undefined,
-    { type: 'unsupported', messageType: 'image' },
-    config,
-  );
+  const unsupported = runTransition(undefined, { type: 'unsupported' }, config);
   assert.equal(unsupported.state, State.MENU);
   assert.ok(
     unsupported.messages.some(
@@ -296,11 +292,7 @@ test('mídia não suportada explica as opções e seleções antigas não avanç
       (message) => message.type === 'text' && message.body === config.staleSelectionMessage,
     ),
   );
-  const paused = runTransition(
-    session(State.HUMAN),
-    { type: 'unsupported', messageType: 'image' },
-    config,
-  );
+  const paused = runTransition(session(State.HUMAN), { type: 'unsupported' }, config);
   assert.deepEqual(paused.messages, []);
 });
 
@@ -328,6 +320,9 @@ test('dúvidas usa conteúdo aprovado configurável; vazio encaminha para equipe
       (message) => message.type === 'text' && message.body.includes('Converse com a equipe.'),
     ),
   );
+  const invalidNumber = transitionAttendance(session(State.FAQ), '1qualquer', config);
+  assert.equal(invalidNumber.invalidAttempts, 1);
+  assert.deepEqual(invalidNumber.messages[0], { type: 'text', body: config.invalidOptionMessage });
   assert.equal(
     transitionAttendance(session(State.FAQ), 'Voltar ao menu', config).state,
     State.MENU,
@@ -483,7 +478,6 @@ test('parser ignora echoes, mensagens inválidas e outros números', () => {
   } as (typeof image.entry)[0]['changes'][0]['value']['messages'][0];
   assert.deepEqual(extractMessages(image, '123')[0]?.content, {
     type: 'unsupported',
-    messageType: 'image',
   });
   const reaction = structuredClone(payload);
   reaction.entry[0]!.changes[0]!.value.messages[0] = {
@@ -532,6 +526,27 @@ test('parser usa o mesmo telefone para mensagens e ecos da Meta e do GrowHub', (
     phone,
   );
   assert.deepEqual(extractMessages({ ...growhub, from: '55-11999998888' }, '123'), []);
+});
+
+test('GrowHub distingue eventos recebidos, ecos com destinatário e eventos desconhecidos', () => {
+  const base = {
+    phoneNumberId: '123',
+    from: '5511999998888',
+    messageId: 'growhub-message',
+    type: 'text',
+    content: 'oi',
+  };
+  assert.equal(extractMessages({ ...base, event: 'message:received' }, '123').length, 1);
+  assert.deepEqual(
+    extractHumanReplyEchoes({ ...base, event: 'message.echo', recipient: '5511777776666' }, '123'),
+    [{ to: '5511777776666', id: 'growhub-message' }],
+  );
+  assert.deepEqual(extractHumanReplyEchoes({ ...base, event: 'message.sent' }, '123'), []);
+  for (const event of ['message.unrecognized', 'message.outbound.failed']) {
+    const webhook = { ...base, event, to: '5511777776666' };
+    assert.deepEqual(extractMessages(webhook, '123'), []);
+    assert.deepEqual(extractHumanReplyEchoes(webhook, '123'), []);
+  }
 });
 
 test('parser filtra atualizações e preserva a ordem dos status válidos em um lote', () => {

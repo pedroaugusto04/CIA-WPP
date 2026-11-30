@@ -47,7 +47,7 @@ export interface AttendanceConfig {
     adults: string;
     welcome: string;
     teativo: string;
-    identification: string;
+    card: string;
     faq: string;
     human: string;
   };
@@ -58,7 +58,6 @@ export interface AttendanceConfig {
   };
   menuCommands: string[];
   humanCommands: string[];
-  resumeEnabled: boolean;
   resumeCommand: string | undefined;
   invalidOptionMessage: string;
   repeatedInvalidOptionMessage: string;

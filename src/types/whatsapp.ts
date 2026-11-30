@@ -15,7 +15,7 @@ export interface HumanReplyEcho {
 export type InboundContent =
   | { type: 'text'; text: string }
   | { type: 'selection'; id: string }
-  | { type: 'unsupported'; messageType: string };
+  | { type: 'unsupported' };
 
 export interface OutboundList {
   type: 'list';

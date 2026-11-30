@@ -9,6 +9,16 @@ export const WhatsAppMessageType = {
   INTERACTIVE: 'interactive',
   REACTION: 'reaction',
 } as const;
+export const GROWHUB_INBOUND_EVENTS: ReadonlySet<string> = new Set([
+  'message.received',
+  'message:received',
+]);
+export const GROWHUB_ECHO_EVENTS: ReadonlySet<string> = new Set([
+  'message.sent',
+  'message:sent',
+  'message.echo',
+  'message:echo',
+]);
 export const WHATSAPP_PRODUCT = 'whatsapp';
 export const WHATSAPP_RECIPIENT_TYPE = 'individual';
 export const WEBHOOK_SUBSCRIPTION_MODE = 'subscribe';

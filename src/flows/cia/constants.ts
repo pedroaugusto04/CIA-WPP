@@ -18,81 +18,52 @@ export const NavigationOption = {
 
 export type MenuOption = (typeof MenuOption)[keyof typeof MenuOption];
 
-const MENU_OPTION_VALUES: ReadonlySet<string> = new Set(Object.values(MenuOption));
-
-function isMenuOption(value: string): value is MenuOption {
-  return MENU_OPTION_VALUES.has(value);
-}
-
 export const MENU_OPTIONS = [
-  { id: MenuOption.PARENTS, labelKey: 'parents', number: '1', alias: 'pais' },
-  { id: MenuOption.ADULTS, labelKey: 'adults', number: '2', alias: 'adultos' },
-  { id: MenuOption.WELCOME, labelKey: 'welcome', number: '3', alias: 'acolhimento' },
-  { id: MenuOption.TEATIVO, labelKey: 'teativo', number: '4', alias: 'teativo' },
-  { id: MenuOption.IDENTIFICATION, labelKey: 'identification', number: '5', alias: 'carteirinha' },
-  { id: MenuOption.FAQ, labelKey: 'faq', number: '6', alias: 'duvidas' },
-  { id: MenuOption.HUMAN, labelKey: 'human', number: '7', alias: 'humano' },
+  { id: MenuOption.PARENTS, number: '1', aliases: ['pais'] },
+  { id: MenuOption.ADULTS, number: '2', aliases: ['adultos'] },
+  { id: MenuOption.WELCOME, number: '3', aliases: ['acolhimento'] },
+  { id: MenuOption.TEATIVO, number: '4', aliases: [] },
+  { id: MenuOption.IDENTIFICATION, number: '5', aliases: ['carteirinha', 'identification'] },
+  { id: MenuOption.FAQ, number: '6', aliases: ['duvidas'] },
+  { id: MenuOption.HUMAN, number: '7', aliases: ['humano'] },
 ] as const;
 
 export const PROFILE_OPTIONS = [
   {
     id: 'mother_or_father',
-    labelKey: 'mother_or_father',
     number: '1',
     aliases: ['mae', 'pai', 'mae ou pai', 'mae/pai', 'mae e pai', 'pai ou mae'],
   },
-  {
-    id: 'family_member',
-    labelKey: 'family_member',
-    number: '2',
-    aliases: ['familiar'],
-  },
-  {
-    id: 'autistic_adult',
-    labelKey: 'autistic_adult',
-    number: '3',
-    aliases: ['autista adulto', 'adulto autista', 'autista'],
-  },
+  { id: 'family_member', number: '2', aliases: ['familiar'] },
+  { id: 'autistic_adult', number: '3', aliases: ['autista adulto', 'adulto autista', 'autista'] },
 ] as const;
 
-export function parseMenuOption(input: string, config?: AttendanceConfig): MenuOption | undefined {
-  const value = normalizeInput(input.startsWith('menu:') ? input.slice(5) : input);
-  if (isMenuOption(value)) return value;
-
-  for (const option of MENU_OPTIONS) {
-    if (
-      value === option.id ||
-      value === option.labelKey ||
-      value === option.number ||
-      value === option.alias ||
-      (config && value === normalizeInput(config.menuLabels[option.labelKey]))
-    ) {
-      return option.id;
-    }
-  }
-
-  return undefined;
+function resolveOption<Id extends string>(
+  value: string,
+  options: readonly { id: Id; number: string; aliases: readonly string[] }[],
+  labels: Record<Id, string>,
+): Id | undefined {
+  return (
+    options.find(({ id }) => id === value)?.id ??
+    options.find(
+      ({ id, number, aliases }) =>
+        value === number || aliases.includes(value) || value === normalizeInput(labels[id]),
+    )?.id
+  );
 }
 
-export function parseProfile(
-  input: string,
-  config?: AttendanceConfig,
-): (typeof PROFILE_OPTIONS)[number] | undefined {
-  const value = normalizeInput(
-    input.startsWith('profile:') ? input.slice('profile:'.length) : input,
+export function parseMenuOption(input: string, config: AttendanceConfig): MenuOption | undefined {
+  return resolveOption(
+    normalizeInput(input.replace(/^menu:/, '')),
+    MENU_OPTIONS,
+    config.menuLabels,
   );
+}
 
-  for (const option of PROFILE_OPTIONS) {
-    if (
-      value === option.id ||
-      value === option.labelKey ||
-      value === option.number ||
-      option.aliases.some((alias) => alias === value) ||
-      (config && value === normalizeInput(config.profileLabels[option.labelKey]))
-    ) {
-      return option;
-    }
-  }
-
-  return undefined;
+export function parseProfile(input: string, config: AttendanceConfig) {
+  return resolveOption(
+    normalizeInput(input.replace(/^profile:/, '')),
+    PROFILE_OPTIONS,
+    config.profileLabels,
+  );
 }

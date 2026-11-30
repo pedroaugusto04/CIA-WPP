@@ -1,6 +1,11 @@
 import { DIGITS_ONLY_PATTERN } from '../constants/patterns.js';
 import { MILLISECONDS_PER_SECOND } from '../constants/runtime.js';
-import { WhatsAppField, WhatsAppMessageType } from '../constants/whatsapp.js';
+import {
+  GROWHUB_ECHO_EVENTS,
+  GROWHUB_INBOUND_EVENTS,
+  WhatsAppField,
+  WhatsAppMessageType,
+} from '../constants/whatsapp.js';
 import type { HumanReplyEcho, InboundMessage } from '../types/whatsapp.js';
 import { normalizePhoneNumber } from '../utils/phone.js';
 import { isRecord } from '../utils/validation.js';
@@ -107,21 +112,11 @@ export function extractMessages(body: unknown, phoneNumberId: string): InboundMe
   return result;
 }
 
-function isGrowhubEchoEvent(event: string): boolean {
-  const normalized = event.toLowerCase();
-  return (
-    normalized.includes('echo') ||
-    normalized.includes('outbound') ||
-    normalized === 'message.sent' ||
-    normalized === 'message:sent'
-  );
-}
-
 function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMessage | undefined {
   if (
     !isRecord(body) ||
     typeof body.event !== 'string' ||
-    isGrowhubEchoEvent(body.event) ||
+    !GROWHUB_INBOUND_EVENTS.has(body.event.toLowerCase()) ||
     body.phoneNumberId !== phoneNumberId ||
     typeof body.messageId !== 'string' ||
     body.messageId.length === 0 ||
@@ -202,20 +197,14 @@ function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEch
   if (
     !isRecord(body) ||
     typeof body.event !== 'string' ||
-    !isGrowhubEchoEvent(body.event) ||
+    !GROWHUB_ECHO_EVENTS.has(body.event.toLowerCase()) ||
     body.phoneNumberId !== phoneNumberId ||
     typeof body.messageId !== 'string' ||
     body.messageId.length === 0
   ) {
     return undefined;
   }
-  const rawTo =
-    typeof body.to === 'string'
-      ? body.to
-      : typeof body.recipient === 'string'
-        ? body.recipient
-        : body.from;
-  const to = normalizePhoneNumber(rawTo);
+  const to = normalizePhoneNumber(body.to) ?? normalizePhoneNumber(body.recipient);
   return to === undefined ? undefined : { to, id: body.messageId };
 }
 
@@ -243,7 +232,7 @@ function messageContent(
     if (id) return { type: 'selection', id };
   }
 
-  return { type: 'unsupported', messageType: message.type };
+  return { type: 'unsupported' };
 }
 
 function selectedReply(interactive: Record<string, unknown>): string | undefined {

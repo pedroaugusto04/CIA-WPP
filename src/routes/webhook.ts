@@ -1,7 +1,13 @@
 import type { FastifyInstance } from 'fastify';
 import type { AppConfig } from '../config/env.js';
 import { HttpStatus } from '../constants/http.js';
-import { WEBHOOK_SUBSCRIPTION_MODE, WebhookQuery, WebhookResponse } from '../constants/whatsapp.js';
+import {
+  GROWHUB_ECHO_EVENTS,
+  GROWHUB_INBOUND_EVENTS,
+  WEBHOOK_SUBSCRIPTION_MODE,
+  WebhookQuery,
+  WebhookResponse,
+} from '../constants/whatsapp.js';
 import type { AttendanceService } from '../services/attendance-service.js';
 import {
   extractDeliveryStatuses,
@@ -153,10 +159,8 @@ const SAFE_PROTOCOL_VALUES = new Set([
   'messages',
   'smb_message_echoes',
   'message_echoes',
-  'message.received',
-  'message:received',
-  'message.sent',
-  'message:sent',
+  ...GROWHUB_INBOUND_EVENTS,
+  ...GROWHUB_ECHO_EVENTS,
   'text',
   'interactive',
   'reaction',

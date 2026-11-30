@@ -93,10 +93,8 @@ export function readAttendanceConfig(env: Environment): AttendanceConfig {
       ErrorCode.CONFIGURATION_INVALID,
       'BOT_RESUME_ENABLED deve ser true ou false.',
     );
-  const resumeEnabled = resumeFlag === 'true';
-  const resumeCommand = resumeEnabled
-    ? normalizeInput(required(env, 'BOT_RESUME_COMMAND'))
-    : undefined;
+  const resumeCommand =
+    resumeFlag === 'true' ? normalizeInput(required(env, 'BOT_RESUME_COMMAND')) : undefined;
   if (
     resumeCommand &&
     (humanCommands.includes(resumeCommand) || DIGITS_ONLY_PATTERN.test(resumeCommand))
@@ -130,7 +128,7 @@ export function readAttendanceConfig(env: Environment): AttendanceConfig {
       adults: required(env, 'MENU_LABEL_ADULTS'),
       welcome: required(env, 'MENU_LABEL_WELCOME'),
       teativo: required(env, 'MENU_LABEL_TEATIVO'),
-      identification: required(env, 'MENU_LABEL_IDENTIFICATION'),
+      card: required(env, 'MENU_LABEL_IDENTIFICATION'),
       faq: required(env, 'MENU_LABEL_FAQ'),
       human: required(env, 'MENU_LABEL_HUMAN'),
     },
@@ -141,7 +139,6 @@ export function readAttendanceConfig(env: Environment): AttendanceConfig {
     },
     menuCommands,
     humanCommands,
-    resumeEnabled,
     resumeCommand,
     invalidOptionMessage: required(env, 'BOT_INVALID_OPTION_MESSAGE'),
     repeatedInvalidOptionMessage: required(env, 'BOT_REPEATED_INVALID_OPTION_MESSAGE'),

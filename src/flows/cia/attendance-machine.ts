@@ -12,11 +12,7 @@ export function transitionAttendance(
   config: AttendanceConfig,
 ): Transition {
   if (session?.state === AttendanceState.HUMAN) {
-    if (
-      content.type === 'text' &&
-      config.resumeEnabled &&
-      normalizeInput(content.text) === config.resumeCommand
-    ) {
+    if (content.type === 'text' && normalizeInput(content.text) === config.resumeCommand) {
       return showMenu(config);
     }
     return { state: AttendanceState.HUMAN, messages: [], invalidAttempts: 0 };

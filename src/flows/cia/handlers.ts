@@ -1,3 +1,4 @@
+import { DIGITS_ONLY_PATTERN } from '../../constants/patterns.js';
 import { AttendanceState } from '../../domain/attendance/types.js';
 import type {
   AttendanceConfig,
@@ -37,9 +38,9 @@ function menuList(config: AttendanceConfig): OutboundMessage {
     body: config.menuMessage,
     button: config.menuButton,
     section: config.menuSection,
-    rows: MENU_OPTIONS.map(({ id, labelKey }) => ({
+    rows: MENU_OPTIONS.map(({ id }) => ({
       id: `menu:${id}`,
-      title: config.menuLabels[labelKey],
+      title: config.menuLabels[id],
     })),
   };
 }
@@ -51,9 +52,9 @@ function profileList(config: AttendanceConfig): OutboundMessage {
     button: config.profileButton,
     section: config.profileSection,
     rows: [
-      ...PROFILE_OPTIONS.map(({ id, labelKey }) => ({
+      ...PROFILE_OPTIONS.map(({ id }) => ({
         id: `profile:${id}`,
-        title: config.profileLabels[labelKey],
+        title: config.profileLabels[id],
       })),
       { id: NavigationOption.MENU, title: config.profileBackLabel },
       { id: NavigationOption.HUMAN, title: config.profileHumanLabel },
@@ -165,7 +166,7 @@ export const stateHandlers: Record<AttendanceState, StateHandler> = {
       ? handoff(config, [
           text(
             renderTemplate(config.profileConfirmationMessage, {
-              profile: config.profileLabels[profile.labelKey],
+              profile: config.profileLabels[profile],
             }),
           ),
         ])
@@ -174,13 +175,12 @@ export const stateHandlers: Record<AttendanceState, StateHandler> = {
   [AttendanceState.FAQ]: (input, config, invalidAttempts) => {
     const id = input.startsWith('faq:') ? input.slice('faq:'.length) : undefined;
     const normalizedInput = normalizeInput(input);
-    const index = Number.parseInt(normalizedInput, 10);
     const entry =
       config.faqs.find(
         (item) => item.id === id || normalizeInput(item.question) === normalizedInput,
       ) ??
-      (Number.isInteger(index) && index >= 1 && index <= config.faqs.length
-        ? config.faqs[index - 1]
+      (DIGITS_ONLY_PATTERN.test(normalizedInput)
+        ? config.faqs[Number(normalizedInput) - 1]
         : undefined);
     return entry
       ? transition(AttendanceState.FAQ, [text(entry.answer), faqList(config)])
