@@ -1,6 +1,7 @@
 export interface InboundMessage {
   from: string;
   id: string;
+  sentAt?: number;
   content: InboundContent;
 }
 
@@ -25,5 +26,5 @@ export interface OutboundList {
 export type OutboundMessage = { type: 'text'; body: string } | OutboundList;
 
 export interface TextSender {
-  send(to: string, message: OutboundMessage): Promise<void>;
+  send(to: string, message: OutboundMessage, deadline?: number): Promise<void>;
 }

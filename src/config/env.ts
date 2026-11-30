@@ -30,6 +30,7 @@ export interface AppConfig {
   phoneNumberId: string;
   graphVersion: string;
   requestTimeoutMs: number;
+  replyWindowMs: number;
   stateFile: string;
   deduplicationLimit: number;
   sessionTtlMs: number;
@@ -95,6 +96,12 @@ export function loadConfig(env: Environment): AppConfig {
     phoneNumberId,
     graphVersion,
     requestTimeoutMs: integer(env, 'META_REQUEST_TIMEOUT_MS', MAX_TIMER_DELAY_MS),
+    replyWindowMs:
+      integer(
+        { REPLY_WINDOW_SECONDS: env.REPLY_WINDOW_SECONDS ?? '180' },
+        'REPLY_WINDOW_SECONDS',
+        180,
+      ) * MILLISECONDS_PER_SECOND,
     stateFile: path.resolve(required(env, 'STATE_FILE')),
     deduplicationLimit: integer(env, 'DEDUPLICATION_LIMIT'),
     sessionTtlMs:

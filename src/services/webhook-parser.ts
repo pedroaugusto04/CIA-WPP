@@ -1,4 +1,5 @@
 import { DIGITS_ONLY_PATTERN } from '../constants/patterns.js';
+import { MILLISECONDS_PER_SECOND } from '../constants/runtime.js';
 import { WhatsAppField, WhatsAppMessageType } from '../constants/whatsapp.js';
 import type { HumanReplyEcho, InboundMessage } from '../types/whatsapp.js';
 import { isRecord } from '../utils/validation.js';
@@ -23,9 +24,11 @@ export function extractMessages(body: unknown, phoneNumberId: string): InboundMe
       for (const message of value.messages as unknown[]) {
         if (!isRecord(message) || !isValidEnvelope(message)) continue;
         if (message.type === WhatsAppMessageType.REACTION) continue;
+        const sentAt = parseTimestamp(message.timestamp);
         result.push({
           from: message.from,
           id: message.id,
+          ...(sentAt === undefined ? {} : { sentAt }),
           content: messageContent(message),
         });
       }
@@ -61,11 +64,26 @@ function extractGrowhubMessage(body: unknown, phoneNumberId: string): InboundMes
     return undefined;
   }
 
+  const sentAt = parseTimestamp(body.timestamp);
   return {
     from: body.from,
     id: body.messageId,
+    ...(sentAt === undefined ? {} : { sentAt }),
     content: { type: 'text', text: body.content.trim() },
   };
+}
+
+function parseTimestamp(value: unknown): number | undefined {
+  let timestamp: number;
+  if (typeof value === 'number' || (typeof value === 'string' && DIGITS_ONLY_PATTERN.test(value))) {
+    timestamp = Number(value);
+    if (timestamp < 100_000_000_000) timestamp *= MILLISECONDS_PER_SECOND;
+  } else if (typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T/.test(value)) {
+    timestamp = Date.parse(value);
+  } else {
+    return undefined;
+  }
+  return Number.isSafeInteger(timestamp) && timestamp > 0 ? timestamp : undefined;
 }
 
 export function extractHumanReplyEchoes(body: unknown, phoneNumberId: string): HumanReplyEcho[] {

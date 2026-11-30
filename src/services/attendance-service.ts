@@ -14,17 +14,31 @@ export class AttendanceService {
     private readonly config: AttendanceConfig,
     private readonly repository: SessionRepository,
     private readonly sender: TextSender,
-    private readonly limits: Pick<import('../config/env.js').AppConfig, 'shortLimitMessage'> = {
+    private readonly limits: Pick<
+      import('../config/env.js').AppConfig,
+      'shortLimitMessage' | 'replyWindowMs'
+    > = {
       shortLimitMessage:
         'Recebemos várias mensagens em pouco tempo. Aguarde um pouco e tente novamente.',
+      replyWindowMs: 180_000,
     },
     private readonly logger?: FastifyBaseLogger,
   ) {}
 
-  process(message: InboundMessage): Promise<void> {
+  process(message: InboundMessage, receivedAt = Date.now()): Promise<void> {
     return this.queue.run(async () => {
       if (this.repository.hasProcessed(message.id)) {
         this.logProcessed(message, 'duplicada');
+        return;
+      }
+
+      const sentAt =
+        message.sentAt !== undefined && message.sentAt <= receivedAt
+          ? message.sentAt
+          : await this.repository.rememberFirstReceipt(message.id, receivedAt);
+      const deadline = sentAt + this.limits.replyWindowMs;
+      if (Date.now() >= deadline) {
+        this.logProcessed(message, 'expirada');
         return;
       }
 
@@ -33,23 +47,19 @@ export class AttendanceService {
       let blockedByLimit = false;
       for (const outbound of combineOutboundMessages(transition.messages)) {
         const limit = await this.repository.reserveOutbound(message.from);
-        if (limit === 'monthly') {
-          blockedByLimit = true;
-          break;
+        blockedByLimit = limit !== 'ok';
+        if (limit === 'monthly' || limit === 'short-silent') break;
+
+        if (Date.now() >= deadline) {
+          this.logProcessed(message, 'expirada');
+          return;
         }
-        if (limit === 'short') {
-          blockedByLimit = true;
-          await this.sender.send(message.from, {
-            type: 'text',
-            body: this.limits.shortLimitMessage,
-          });
-          break;
-        }
-        if (limit === 'short-silent') {
-          blockedByLimit = true;
-          break;
-        }
-        await this.sender.send(message.from, outbound);
+        const response =
+          limit === 'short'
+            ? { type: 'text' as const, body: this.limits.shortLimitMessage }
+            : outbound;
+        await this.sender.send(message.from, response, deadline);
+        if (blockedByLimit) break;
       }
       await this.repository.commit(
         message.from,

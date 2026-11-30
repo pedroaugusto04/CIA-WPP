@@ -27,6 +27,7 @@ export function registerWebhookRoutes(
     });
 
     app.post<{ Body: unknown }>(path, async (request, reply) => {
+      const receivedAt = Date.now();
       if (config.logWebhookPayloadShape) {
         request.log.info({ payloadShape: payloadShape(request.body) }, 'Webhook payload shape');
       }
@@ -36,7 +37,7 @@ export function registerWebhookRoutes(
       }
 
       for (const message of extractMessages(request.body, config.phoneNumberId)) {
-        await attendance.process(message);
+        await attendance.process(message, receivedAt);
       }
 
       return reply.code(HttpStatus.OK).send(WebhookResponse.RECEIVED);

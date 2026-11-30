@@ -517,6 +517,77 @@ test('rotas validam handshake, preservam 400 e retornam 503 sem vazar detalhes',
   assert.equal(calls, 2);
 });
 
+test('webhook descarta mensagem vencida pelo horário original, mesmo na primeira entrega', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-expired-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({ ...environment, STATE_FILE: path.join(dir, 'sessions.json') });
+  const now = Date.UTC(2026, 10, 30);
+  context.mock.method(Date, 'now', () => now);
+  const send = context.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ messages: [{ id: 'out' }] }),
+  );
+  const app = await buildApp(config);
+  context.after(() => app.close());
+
+  const request = {
+    method: 'POST' as const,
+    url: '/webhook',
+    payload: {
+      event: 'message.received',
+      phoneNumberId: '123',
+      from: '5511',
+      messageId: 'delayed',
+      type: 'text',
+      content: 'oi',
+      timestamp: new Date(now - config.replyWindowMs).toISOString(),
+    },
+  };
+  assert.equal((await app.inject(request)).statusCode, 200);
+  assert.equal(send.mock.callCount(), 0);
+
+  const metaPayload = structuredClone(payload);
+  const message = metaPayload.entry[0]!.changes[0]!.value.messages[0]!;
+  Object.assign(message, {
+    id: 'delayed-meta',
+    timestamp: String((now - config.replyWindowMs) / 1000),
+  });
+  assert.equal((await app.inject({ ...request, payload: metaPayload })).statusCode, 200);
+  assert.equal(send.mock.callCount(), 0);
+
+  Object.assign(message, { id: 'fresh-meta', timestamp: String(now / 1000) });
+  assert.equal((await app.inject({ ...request, payload: metaPayload })).statusCode, 200);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test('reentrega três horas após falha de gravação não repete o envio sem timestamp', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-retry-expired-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({ ...environment, STATE_FILE: path.join(dir, 'sessions.json') });
+  let now = Date.UTC(2026, 10, 30);
+  context.mock.method(Date, 'now', () => now);
+  const commit = context.mock.method(SessionRepository.prototype, 'commit', async () => {
+    throw new Error('falha de gravação depois do envio');
+  });
+  const send = context.mock.method(globalThis, 'fetch', async () =>
+    Response.json({ messages: [{ id: 'out' }] }),
+  );
+  const request = { method: 'POST' as const, url: '/webhook', payload };
+  const app = await buildApp(config);
+  try {
+    assert.equal((await app.inject(request)).statusCode, 503);
+    assert.equal(send.mock.callCount(), 1);
+  } finally {
+    await app.close();
+    commit.mock.restore();
+  }
+
+  now += 3 * 60 * 60 * 1000;
+  const restarted = await buildApp(config);
+  context.after(() => restarted.close());
+  assert.equal((await restarted.inject(request)).statusCode, 200);
+  assert.equal(send.mock.callCount(), 1);
+});
+
 test('echoes manuais de WhatsApp Business / Coexistência pausam o bot em atendimento humano', async (context) => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-echoes-'));
   context.after(() => rm(dir, { recursive: true, force: true }));

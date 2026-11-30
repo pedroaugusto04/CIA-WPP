@@ -88,12 +88,15 @@ O estado persistido contém somente identificadores HMAC, estado, timestamps e u
 - `SESSION_TTL_SECONDS`: inatividade máxima de qualquer sessão, inclusive pausa humana.
 - `DEDUPLICATION_TTL_SECONDS`: validade dos identificadores de mensagens processadas.
 - `DEDUPLICATION_LIMIT`: limite de identificadores recentes.
+- `REPLY_WINDOW_SECONDS`: prazo para respostas automáticas, com padrão e máximo de 180 segundos.
 - `SESSION_CLEANUP_INTERVAL_SECONDS`: frequência da limpeza, também executada na inicialização e ao gravar mensagens.
 - `STATE_FILE`: arquivo de estado; exemplo `./data/sessions.json`.
 
 O arquivo atual usa o formato v3. Arquivos de versões anteriores são rejeitados sem serem sobrescritos; se ainda houver um, aponte `STATE_FILE` para um arquivo novo e trate o antigo conforme a política da entidade. Use um diretório persistente e uma única instância por arquivo. Múltiplas réplicas precisam de um banco compartilhado e coordenação de processamento.
 
-Mensagens de uma mesma transição são agrupadas num único envio sempre que os limites de tamanho da Meta permitem; listas interativas mantêm sua seleção tocável. Textos que excedam o limite são divididos. A fila serializa processamento e gravação; o arquivo é substituído atomicamente. Falhas retornam `503` para permitir retries; IDs já processados são deduplicados. Um crash após a Meta aceitar o envio e antes da gravação local ainda pode repetir uma resposta, pois as duas operações não são uma transação única.
+Mensagens de uma mesma transição são agrupadas num único envio sempre que os limites de tamanho da Meta permitem. Listas interativas mantêm sua seleção tocável e textos que excedam o limite são divididos. A fila serializa processamento e gravação, e o arquivo é substituído atomicamente.
+
+O prazo para responder começa no horário da mensagem informado no webhook. Sem esse horário, o bot persiste a hora do primeiro recebimento para calcular o prazo em novas tentativas. Esse registro segue a política de retenção da deduplicação. O webhook confirma eventos vencidos com `200` sem responder ao contato ou alterar a sessão. Falhas podem retornar `503` e uma reentrega dentro do prazo pode tentar de novo. Se a Meta já tiver aceitado o primeiro envio antes da falha, pode haver uma resposta duplicada dentro da janela.
 
 ## Verificar
 

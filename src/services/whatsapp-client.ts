@@ -17,7 +17,7 @@ type ClientConfig = Pick<
 export class WhatsAppClient implements TextSender {
   constructor(private readonly config: ClientConfig) {}
 
-  async send(to: string, message: OutboundMessage): Promise<void> {
+  async send(to: string, message: OutboundMessage, deadline?: number): Promise<void> {
     try {
       const content =
         message.type === 'text'
@@ -33,6 +33,10 @@ export class WhatsAppClient implements TextSender {
                 },
               },
             };
+      const timeout = Math.min(this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
+      if (timeout <= 0) {
+        throw new ApplicationError(ErrorCode.META_REQUEST_FAILED, 'Prazo de resposta expirado.');
+      }
       const response = await fetch(
         `${WHATSAPP_GRAPH_ORIGIN}/${this.config.graphVersion}/${this.config.phoneNumberId}/messages`,
         {
@@ -41,7 +45,7 @@ export class WhatsAppClient implements TextSender {
             Authorization: `Bearer ${this.config.accessToken}`,
             'Content-Type': JSON_CONTENT_TYPE,
           },
-          signal: AbortSignal.timeout(this.config.requestTimeoutMs),
+          signal: AbortSignal.timeout(timeout),
           body: JSON.stringify({
             messaging_product: WHATSAPP_PRODUCT,
             recipient_type: WHATSAPP_RECIPIENT_TYPE,

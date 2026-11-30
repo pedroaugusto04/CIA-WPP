@@ -28,6 +28,7 @@ interface StoredState {
   version: typeof STATE_SCHEMA_VERSION;
   sessions: Record<string, Session>;
   processed: Record<string, number>;
+  firstReceived: Record<string, number>;
   outbound: Record<string, number[]>;
   limitNotices: Record<string, number>;
 }
@@ -42,6 +43,7 @@ function validateState(value: unknown): StoredState {
     value.version !== STATE_SCHEMA_VERSION ||
     !isRecord(value.sessions) ||
     !isRecord(value.processed) ||
+    (value.firstReceived !== undefined && !isRecord(value.firstReceived)) ||
     (value.outbound !== undefined && !isRecord(value.outbound)) ||
     (value.limitNotices !== undefined && !isRecord(value.limitNotices))
   ) {
@@ -53,6 +55,7 @@ function validateState(value: unknown): StoredState {
 
   const sessions: Record<string, Session> = {};
   const processed: Record<string, number> = {};
+  const firstReceived: Record<string, number> = {};
   for (const [key, item] of Object.entries(value.sessions)) {
     const state = isRecord(item) && validState(item.state) ? item.state : undefined;
     const invalidAttempts = isRecord(item) ? item.invalidAttempts : undefined;
@@ -80,6 +83,20 @@ function validateState(value: unknown): StoredState {
       );
     }
     processed[key] = timestamp;
+  }
+  for (const [key, timestamp] of Object.entries(value.firstReceived ?? {})) {
+    if (
+      !HASHED_IDENTIFIER_PATTERN.test(key) ||
+      typeof timestamp !== 'number' ||
+      !Number.isSafeInteger(timestamp) ||
+      timestamp < 0
+    ) {
+      throw new ApplicationError(
+        ErrorCode.STATE_INVALID,
+        'Horário de recebimento inválido no arquivo de estado.',
+      );
+    }
+    firstReceived[key] = timestamp;
   }
   const outbound: Record<string, number[]> = {};
   if (isRecord(value.outbound))
@@ -109,7 +126,14 @@ function validateState(value: unknown): StoredState {
         );
       limitNotices[key] = timestamp;
     }
-  return { version: STATE_SCHEMA_VERSION, sessions, processed, outbound, limitNotices };
+  return {
+    version: STATE_SCHEMA_VERSION,
+    sessions,
+    processed,
+    firstReceived,
+    outbound,
+    limitNotices,
+  };
 }
 
 /** Uma instância por arquivo; operações serializadas pelo serviço. Não guarda respostas. */
@@ -118,6 +142,7 @@ export class SessionRepository {
     version: STATE_SCHEMA_VERSION,
     sessions: {},
     processed: {},
+    firstReceived: {},
     outbound: {},
     limitNotices: {},
   };
@@ -148,6 +173,17 @@ export class SessionRepository {
   hasProcessed(messageId: string, now = Date.now()): boolean {
     const timestamp = this.state.processed[this.hash('message', messageId)];
     return timestamp !== undefined && now - timestamp < this.config.deduplicationTtlMs;
+  }
+
+  async rememberFirstReceipt(messageId: string, receivedAt: number): Promise<number> {
+    const key = this.hash('message', messageId);
+    const firstReceipt = this.state.firstReceived[key];
+    if (firstReceipt !== undefined) return firstReceipt;
+
+    const next = structuredClone(this.state);
+    next.firstReceived[key] = receivedAt;
+    await this.persist(next);
+    return receivedAt;
   }
 
   get(phone: string, now = Date.now()): Session | undefined {
@@ -184,7 +220,9 @@ export class SessionRepository {
   ): Promise<void> {
     const next = structuredClone(this.state);
     next.sessions[this.hash('session', phone)] = { state, updatedAt: now, invalidAttempts };
-    next.processed[this.hash('message', messageId)] = now;
+    const messageKey = this.hash('message', messageId);
+    next.processed[messageKey] = now;
+    delete next.firstReceived[messageKey];
     this.prune(next, now);
     await this.persist(next);
   }
@@ -246,6 +284,9 @@ export class SessionRepository {
         .sort((a, b) => a[1] - b[1])
         .slice(-this.config.deduplicationLimit),
     );
+    for (const [key, receivedAt] of Object.entries(state.firstReceived)) {
+      if (now - receivedAt >= this.config.deduplicationTtlMs) delete state.firstReceived[key];
+    }
     state.outbound.monthly = (state.outbound.monthly ?? []).filter(
       (stamp) => now - stamp < 32 * 86400000,
     );
