@@ -106,7 +106,6 @@ export function showUnsupported(
   return {
     ...prompt,
     messages: [text(config.unsupportedMessage), ...prompt.messages],
-    invalidAttempts: prompt.invalidAttempts,
   };
 }
 

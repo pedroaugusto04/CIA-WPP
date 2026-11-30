@@ -363,8 +363,18 @@ test('sessões persistem sem conteúdo pessoal, expiram e preservam pausa humana
   const repository = new SessionRepository(config);
   await repository.initialize();
   const now = Date.now();
-  await repository.commit('5511', State.PROFILE, 'private-message-id', now);
-  await repository.commit('5522', State.HUMAN, 'human-message-id', now);
+  await repository.commit(
+    '5511',
+    'private-message-id',
+    { ...session(State.PROFILE), updatedAt: now },
+    now,
+  );
+  await repository.commit(
+    '5522',
+    'human-message-id',
+    { ...session(State.HUMAN), updatedAt: now },
+    now,
+  );
   const contents = await readFile(config.stateFile, 'utf8');
   for (const forbidden of [
     '5511',
@@ -414,7 +424,7 @@ test('concorrência, retries e reinício preservam estado e não salvam resposta
   await repository.initialize();
   const replies: string[] = [];
   let fail = false;
-  const service = new AttendanceService(config.attendance, repository, {
+  const service = new AttendanceService(config, repository, {
     async send(_to, message) {
       if (fail) throw new Error('offline');
       replies.push(message.body);
@@ -437,7 +447,7 @@ test('concorrência, retries e reinício preservam estado e não salvam resposta
   assert.equal(repository.get('5511')?.state, State.HUMAN);
   const restored = new SessionRepository(config);
   await restored.initialize();
-  const restarted = new AttendanceService(config.attendance, restored, {
+  const restarted = new AttendanceService(config, restored, {
     async send() {
       assert.fail('Humano não deve receber mensagem automática.');
     },
@@ -845,7 +855,7 @@ test('echoes manuais de WhatsApp Business / Coexistência pausam o bot em atendi
   assert.deepEqual(echoes[0], { to: '5511999998888', id: 'manual-msg-1' });
 
   const sentMessages: string[] = [];
-  const service = new AttendanceService(config.attendance, repository, {
+  const service = new AttendanceService(config, repository, {
     async send(_to, message) {
       if (message.type === 'text') sentMessages.push(message.body);
     },
@@ -876,16 +886,11 @@ test('timeout de limite de mensagens mantém o bot em silêncio durante todo o p
   await repository.initialize();
 
   const sent: string[] = [];
-  const service = new AttendanceService(
-    config.attendance,
-    repository,
-    {
-      async send(_to, message) {
-        if (message.type === 'text' || message.type === 'list') sent.push(message.body);
-      },
+  const service = new AttendanceService(config, repository, {
+    async send(_to, message) {
+      sent.push(message.body);
     },
-    config,
-  );
+  });
 
   let currentTime = 100000;
   context.mock.method(Date, 'now', () => currentTime);
@@ -916,4 +921,34 @@ test('timeout de limite de mensagens mantém o bot em silêncio durante todo o p
   currentTime += 20000;
   await service.process({ from: '5511', id: 'm5', content: { type: 'text', text: 'menu' } });
   assert.equal(sent.length, 4);
+});
+
+test('limite mensal preserva a sessão e registra o evento no horário em que foi processado', async (context) => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'cia-monthly-limit-'));
+  context.after(() => rm(dir, { recursive: true, force: true }));
+  const config = loadConfig({
+    ...environment,
+    STATE_FILE: path.join(dir, 'sessions.json'),
+    OUTBOUND_MONTHLY_LIMIT: '1',
+    DEDUPLICATION_TTL_SECONDS: '60',
+  });
+  const now = Date.UTC(2026, 11, 1);
+  context.mock.method(Date, 'now', () => now);
+  const repository = new SessionRepository(config);
+  await repository.initialize();
+  const priorSession = { state: State.PROFILE, updatedAt: now - 120_000, invalidAttempts: 1 };
+  await repository.commit('5511', 'old-message', priorSession, priorSession.updatedAt);
+  assert.equal(await repository.reserveOutbound('5522', now - 1), 'ok');
+  assert.equal(repository.getOperationalStats(now).monthlySent, 0);
+  assert.equal(await repository.reserveOutbound('5522', now), 'ok');
+  assert.equal(repository.getOperationalStats(now).monthlySent, 1);
+
+  const service = new AttendanceService(config, repository, {
+    async send() {
+      assert.fail('Limite mensal deve impedir o envio.');
+    },
+  });
+  await service.process({ from: '5511', id: 'blocked', content: { type: 'text', text: 'menu' } });
+  assert.ok(repository.hasProcessed('blocked', now));
+  assert.deepEqual(repository.get('5511', now), priorSession);
 });

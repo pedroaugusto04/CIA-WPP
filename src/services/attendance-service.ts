@@ -1,6 +1,6 @@
 import type { FastifyBaseLogger } from 'fastify';
+import type { AppConfig } from '../config/env.js';
 import { AttendanceState } from '../domain/attendance/types.js';
-import type { AttendanceConfig } from '../domain/attendance/types.js';
 import { transitionAttendance } from '../flows/cia/attendance-machine.js';
 import type { SessionRepository } from '../repositories/session-repository.js';
 import type { HumanReplyEcho, InboundMessage, TextSender } from '../types/whatsapp.js';
@@ -12,21 +12,16 @@ export class AttendanceService {
   private readonly queue = new SerialQueue();
 
   constructor(
-    private readonly config: AttendanceConfig,
+    private readonly config: Pick<AppConfig, 'attendance' | 'shortLimitMessage' | 'replyWindowMs'>,
     private readonly repository: SessionRepository,
     private readonly sender: TextSender,
-    private readonly limits: Pick<
-      import('../config/env.js').AppConfig,
-      'shortLimitMessage' | 'replyWindowMs'
-    > = {
-      shortLimitMessage:
-        'Recebemos várias mensagens em pouco tempo. Aguarde um pouco e tente novamente.',
-      replyWindowMs: 180_000,
-    },
-    private readonly logger?: FastifyBaseLogger,
   ) {}
 
-  process(message: InboundMessage, receivedAt = Date.now(), logger = this.logger): Promise<void> {
+  process(
+    message: InboundMessage,
+    receivedAt = Date.now(),
+    logger?: FastifyBaseLogger,
+  ): Promise<void> {
     return this.queue.run(async () => {
       const startedAt = Date.now();
       const providerTime =
@@ -54,7 +49,7 @@ export class AttendanceService {
         stage = 'first_receipt';
         const sentAt =
           providerTime ?? (await this.repository.rememberFirstReceipt(message.id, receivedAt));
-        const deadline = sentAt + this.limits.replyWindowMs;
+        const deadline = sentAt + this.config.replyWindowMs;
         log = log?.child({
           timeSource: providerTime === undefined ? 'first_receipt' : 'provider',
           messageAgeMs: Date.now() - sentAt,
@@ -67,7 +62,11 @@ export class AttendanceService {
 
         stage = 'attendance_transition';
         const currentSession = this.repository.get(message.from);
-        const transition = transitionAttendance(currentSession, message.content, this.config);
+        const transition = transitionAttendance(
+          currentSession,
+          message.content,
+          this.config.attendance,
+        );
         const outbounds = combineOutboundMessages(transition.messages);
         let limit: Awaited<ReturnType<SessionRepository['reserveOutbound']>> = 'ok';
         for (const outbound of outbounds) {
@@ -84,7 +83,7 @@ export class AttendanceService {
           }
           const response =
             limit === 'short'
-              ? { type: 'text' as const, body: this.limits.shortLimitMessage }
+              ? { type: 'text' as const, body: this.config.shortLimitMessage }
               : outbound;
           stage = 'outbound_send';
           await this.sender.send(
@@ -103,16 +102,19 @@ export class AttendanceService {
 
         stage = 'state_commit';
         const blockedByLimit = limit !== 'ok';
-        const sessionState = blockedByLimit
-          ? (currentSession?.state ?? AttendanceState.MENU)
-          : transition.state;
-        await this.repository.commit(
-          message.from,
-          sessionState,
-          message.id,
-          blockedByLimit ? (currentSession?.updatedAt ?? Date.now()) : Date.now(),
-          blockedByLimit ? (currentSession?.invalidAttempts ?? 0) : transition.invalidAttempts,
-        );
+        const processedAt = Date.now();
+        const nextSession = blockedByLimit
+          ? (currentSession ?? {
+              state: AttendanceState.MENU,
+              updatedAt: processedAt,
+              invalidAttempts: 0,
+            })
+          : {
+              state: transition.state,
+              updatedAt: processedAt,
+              invalidAttempts: transition.invalidAttempts,
+            };
+        await this.repository.commit(message.from, message.id, nextSession, processedAt);
         if (log) {
           log.info(
             {
@@ -123,7 +125,7 @@ export class AttendanceService {
                   ? 'processada'
                   : 'sem_resposta',
               limit: blockedByLimit ? limit : undefined,
-              sessionState,
+              sessionState: nextSession.state,
               acceptedSendCount,
               durationMs: Date.now() - startedAt,
               ...this.repository.getOperationalStats(),
@@ -148,14 +150,24 @@ export class AttendanceService {
     });
   }
 
-  processHumanReply(echo: HumanReplyEcho, log = this.logger): Promise<void> {
+  processHumanReply(echo: HumanReplyEcho, log?: FastifyBaseLogger): Promise<void> {
     return this.queue.run(async () => {
       if (this.repository.hasProcessed(echo.id)) {
         log?.info({ event: 'human_echo_result', result: 'duplicada' }, 'Eco já processado');
         return;
       }
       try {
-        await this.repository.commit(echo.to, AttendanceState.HUMAN, echo.id);
+        const processedAt = Date.now();
+        await this.repository.commit(
+          echo.to,
+          echo.id,
+          {
+            state: AttendanceState.HUMAN,
+            updatedAt: processedAt,
+            invalidAttempts: 0,
+          },
+          processedAt,
+        );
       } catch (error) {
         log?.error(
           {

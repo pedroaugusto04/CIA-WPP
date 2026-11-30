@@ -187,53 +187,39 @@ function extractRecipientPhone(
   message: Record<string, unknown>,
   value: Record<string, unknown>,
 ): string | undefined {
-  if (typeof message.to === 'string') {
-    const cleaned = message.to.replace(/^\+/, '').trim();
-    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
-  }
-  if (typeof message.recipient_id === 'string') {
-    const cleaned = message.recipient_id.replace(/^\+/, '').trim();
-    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
-  }
-  if (
-    Array.isArray(value.contacts) &&
-    value.contacts.length > 0 &&
-    isRecord(value.contacts[0]) &&
-    typeof value.contacts[0].wa_id === 'string'
-  ) {
-    const cleaned = value.contacts[0].wa_id.replace(/^\+/, '').trim();
-    if (DIGITS_ONLY_PATTERN.test(cleaned)) return cleaned;
-  }
-  return undefined;
+  const contact = Array.isArray(value.contacts) ? value.contacts[0] : undefined;
+  return (
+    normalizeRecipientPhone(message.to) ??
+    normalizeRecipientPhone(message.recipient_id) ??
+    normalizeRecipientPhone(isRecord(contact) ? contact.wa_id : undefined)
+  );
+}
+
+function normalizeRecipientPhone(phone: unknown): string | undefined {
+  if (typeof phone !== 'string') return undefined;
+  const normalized = phone.replace(/^\+/, '').trim();
+  return DIGITS_ONLY_PATTERN.test(normalized) ? normalized : undefined;
 }
 
 function extractGrowhubEcho(body: unknown, phoneNumberId: string): HumanReplyEcho | undefined {
   if (
     !isRecord(body) ||
     typeof body.event !== 'string' ||
+    !isGrowhubEchoEvent(body.event) ||
     body.phoneNumberId !== phoneNumberId ||
     typeof body.messageId !== 'string' ||
     body.messageId.length === 0
   ) {
     return undefined;
   }
-  if (isGrowhubEchoEvent(body.event)) {
-    const rawTo =
-      typeof body.to === 'string'
-        ? body.to
-        : typeof body.recipient === 'string'
-          ? body.recipient
-          : typeof body.from === 'string'
-            ? body.from
-            : undefined;
-    if (rawTo) {
-      const cleaned = rawTo.replace(/^\+/, '').trim();
-      if (DIGITS_ONLY_PATTERN.test(cleaned)) {
-        return { to: cleaned, id: body.messageId };
-      }
-    }
-  }
-  return undefined;
+  const rawTo =
+    typeof body.to === 'string'
+      ? body.to
+      : typeof body.recipient === 'string'
+        ? body.recipient
+        : body.from;
+  const to = normalizeRecipientPhone(rawTo);
+  return to === undefined ? undefined : { to, id: body.messageId };
 }
 
 function isValidEnvelope(
@@ -268,17 +254,8 @@ function messageContent(
 }
 
 function selectedReply(interactive: Record<string, unknown>): string | undefined {
-  if (
-    interactive.type === 'list_reply' &&
-    isRecord(interactive.list_reply) &&
-    typeof interactive.list_reply.id === 'string'
-  )
-    return interactive.list_reply.id;
-  if (
-    interactive.type === 'button_reply' &&
-    isRecord(interactive.button_reply) &&
-    typeof interactive.button_reply.id === 'string'
-  )
-    return interactive.button_reply.id;
-  return undefined;
+  const { type } = interactive;
+  if (type !== 'list_reply' && type !== 'button_reply') return undefined;
+  const reply = interactive[type];
+  return isRecord(reply) && typeof reply.id === 'string' ? reply.id : undefined;
 }

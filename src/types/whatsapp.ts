@@ -31,7 +31,7 @@ export interface TextSender {
   send(
     to: string,
     message: OutboundMessage,
-    deadline?: number,
+    deadline: number,
     logger?: FastifyBaseLogger,
   ): Promise<void>;
 }

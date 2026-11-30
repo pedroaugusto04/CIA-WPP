@@ -22,7 +22,7 @@ export class WhatsAppClient implements TextSender {
   async send(
     to: string,
     message: OutboundMessage,
-    deadline?: number,
+    deadline: number,
     logger?: FastifyBaseLogger,
   ): Promise<void> {
     const log = logger?.child({ outboundProvider: 'meta_graph' });
@@ -46,7 +46,7 @@ export class WhatsAppClient implements TextSender {
                 },
               },
             };
-      const timeout = Math.min(this.config.requestTimeoutMs, (deadline ?? Infinity) - Date.now());
+      const timeout = Math.min(this.config.requestTimeoutMs, deadline - Date.now());
       if (timeout <= 0) {
         stage = 'deadline';
         throw new ApplicationError(ErrorCode.META_REQUEST_FAILED, 'Prazo de resposta expirado.');

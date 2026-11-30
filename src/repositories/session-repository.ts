@@ -197,13 +197,7 @@ export class SessionRepository {
     monthlyRemaining: number;
     trackedSessions: number;
   } {
-    const sent = (this.state.outbound.monthly ?? []).filter((stamp) => {
-      const date = new Date(stamp);
-      return (
-        date.getUTCMonth() === new Date(now).getUTCMonth() &&
-        date.getUTCFullYear() === new Date(now).getUTCFullYear()
-      );
-    }).length;
+    const sent = this.monthlyOutbound(now).length;
     return {
       monthlySent: sent,
       monthlyRemaining: Math.max(0, this.config.monthlyMessageLimit - sent),
@@ -213,17 +207,16 @@ export class SessionRepository {
 
   async commit(
     phone: string,
-    state: AttendanceState,
     messageId: string,
-    now = Date.now(),
-    invalidAttempts = 0,
+    { state, updatedAt, invalidAttempts }: Session,
+    processedAt: number,
   ): Promise<void> {
     const next = structuredClone(this.state);
-    next.sessions[this.hash('session', phone)] = { state, updatedAt: now, invalidAttempts };
+    next.sessions[this.hash('session', phone)] = { state, updatedAt, invalidAttempts };
     const messageKey = this.hash('message', messageId);
-    next.processed[messageKey] = now;
+    next.processed[messageKey] = processedAt;
     delete next.firstReceived[messageKey];
-    this.prune(next, now);
+    this.prune(next, processedAt);
     await this.persist(next);
   }
 
@@ -231,41 +224,38 @@ export class SessionRepository {
     phone: string,
     now = Date.now(),
   ): Promise<'ok' | 'short' | 'short-silent' | 'monthly'> {
-    const next = structuredClone(this.state);
-    const contact = this.hash('session', phone);
-    const monthly = (next.outbound.monthly ?? []).filter(
-      (stamp) =>
-        new Date(stamp).getUTCMonth() === new Date(now).getUTCMonth() &&
-        new Date(stamp).getUTCFullYear() === new Date(now).getUTCFullYear(),
-    );
+    const monthly = this.monthlyOutbound(now);
     if (monthly.length >= this.config.monthlyMessageLimit) return 'monthly';
 
-    const lastNotice = next.limitNotices[contact];
-    if (lastNotice !== undefined) {
-      if (now - lastNotice < this.config.shortWindowMs) {
-        return 'short-silent';
-      }
-      delete next.limitNotices[contact];
-    }
+    const contact = this.hash('session', phone);
+    const lastNotice = this.state.limitNotices[contact];
+    if (lastNotice !== undefined && now - lastNotice < this.config.shortWindowMs)
+      return 'short-silent';
 
-    const stamps = (next.outbound[contact] ?? []).filter(
+    const stamps = (this.state.outbound[contact] ?? []).filter(
       (stamp) => now - stamp < this.config.shortWindowMs,
     );
-    if (stamps.length >= this.config.shortMessageLimit) {
-      next.limitNotices[contact] = now;
-      stamps.push(now);
-      next.outbound[contact] = stamps;
-      monthly.push(now);
-      next.outbound.monthly = monthly;
-      await this.persist(next);
-      return 'short';
-    }
+    const needsNotice = stamps.length >= this.config.shortMessageLimit;
+    const next = structuredClone(this.state);
+    if (needsNotice) next.limitNotices[contact] = now;
+    else delete next.limitNotices[contact];
+
     stamps.push(now);
     next.outbound[contact] = stamps;
     monthly.push(now);
     next.outbound.monthly = monthly;
     await this.persist(next);
-    return 'ok';
+    return needsNotice ? 'short' : 'ok';
+  }
+
+  private monthlyOutbound(now: number): number[] {
+    const current = new Date(now);
+    const month = current.getUTCMonth();
+    const year = current.getUTCFullYear();
+    return (this.state.outbound.monthly ?? []).filter((stamp) => {
+      const date = new Date(stamp);
+      return date.getUTCMonth() === month && date.getUTCFullYear() === year;
+    });
   }
 
   async cleanup(now = Date.now()): Promise<void> {

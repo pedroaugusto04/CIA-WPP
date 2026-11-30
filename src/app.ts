@@ -54,13 +54,7 @@ export async function buildApp(
     'Aplicação inicializada',
   );
 
-  const attendance = new AttendanceService(
-    config.attendance,
-    repository,
-    new WhatsAppClient(config),
-    config,
-    app.log,
-  );
+  const attendance = new AttendanceService(config, repository, new WhatsAppClient(config));
 
   const cleanupTimer = setInterval(() => {
     void attendance
